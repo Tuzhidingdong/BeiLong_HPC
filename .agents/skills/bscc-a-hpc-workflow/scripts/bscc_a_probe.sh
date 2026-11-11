@@ -76,6 +76,8 @@ if [[ -n "$MODULE_INIT" ]]; then
         if source "$MODULE_INIT"; then
             if type module >/dev/null 2>&1; then
                 echo "module_function=available"
+                echo "--- available modules (first 100 lines; full stream is consumed) ---"
+                module -t avail 2>&1 | sed -n '1,100p' || true
                 echo "--- candidate module show: mpi/oneAPI/2022.1 ---"
                 module show mpi/oneAPI/2022.1 2>&1 || true
                 echo "--- module list ---"
