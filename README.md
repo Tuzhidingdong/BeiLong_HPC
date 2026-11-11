@@ -91,7 +91,7 @@ For initial environment discovery, use the relevant read-only commands or the fu
 $Probe = (Resolve-Path ".\.agents\skills\bscc-a-hpc-workflow\scripts\bscc_a_probe.sh").Path
 $Ssh = "$env:WINDIR\System32\OpenSSH\ssh.exe"
 $SshConfig = "$env:USERPROFILE\.ssh\config_bscc_a"
-$cmd = 'ssh -F "' + $SshConfig + '" bscc-a bash -s < "' + $Probe + '"'
+$cmd = '"' + $Ssh + '" -F "' + $SshConfig + '" bscc-a bash -s < "' + $Probe + '"'
 cmd.exe /d /c $cmd
 ~~~
 
