@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Maintain explicit local Slurm run records; hashes only named files."""
 from __future__ import annotations
-import argparse, hashlib, json, re, shlex, subprocess, sys, tempfile
+import argparse, hashlib, json, os, re, shlex, subprocess, sys, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -167,7 +167,7 @@ def memory_sort_key(value):
     scale = {"B":1,"K":1024,"M":1024**2,"G":1024**3,"T":1024**4,"P":1024**5}[unit]
     return float(match.group(1)) * scale
 
-def ssh_sacct(alias, job_id, allocation_only, ssh_config):
+def ssh_sacct(alias, job_id, allocation_only, ssh_config, ssh_executable):
     flag = "-X " if allocation_only else ""
     if allocation_only:
         fields = "JobIDRaw,State,Elapsed,ExitCode,NodeList"
@@ -179,7 +179,7 @@ def ssh_sacct(alias, job_id, allocation_only, ssh_config):
     )
     try:
         result = subprocess.run(
-            ["ssh", "-F", str(Path(ssh_config).expanduser()), "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", alias, command],
+            [ssh_executable, "-F", str(Path(ssh_config).expanduser()), "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", alias, command],
             capture_output=True, text=True, timeout=35, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -193,7 +193,7 @@ def sync_record(a):
     root = Path(a.project_root).expanduser().resolve(strict=True)
     path = target_path(root, a.job_id)
     r = load(path)
-    allocation_raw, allocation_fields = ssh_sacct(a.connection_alias, a.job_id, True, a.ssh_config)
+    allocation_raw, allocation_fields = ssh_sacct(a.connection_alias, a.job_id, True, a.ssh_config, a.ssh_executable)
     allocation_rows = parse_parsable_rows(allocation_raw, allocation_fields)
     main = next((row for row in allocation_rows if row[0] == a.job_id), None)
     if main is None:
@@ -207,7 +207,7 @@ def sync_record(a):
     s["exit_code"] = main[3]
     s["node_list"] = main[4] or None
 
-    step_raw, step_fields = ssh_sacct(a.connection_alias, a.job_id, False, a.ssh_config)
+    step_raw, step_fields = ssh_sacct(a.connection_alias, a.job_id, False, a.ssh_config, a.ssh_executable)
     step_rows = parse_parsable_rows(step_raw, step_fields)
     step_peaks = []
     for row in step_rows:
@@ -284,6 +284,7 @@ def main():
     y.add_argument("--job-id", required=True)
     y.add_argument("--connection-alias", default="bscc-a")
     y.add_argument("--ssh-config", default=str(Path.home() / ".ssh" / "config_bscc_a"))
+    y.add_argument("--ssh-executable", default=str(Path(os.environ.get("WINDIR", "C:/Windows")) / "System32" / "OpenSSH" / "ssh.exe"))
     y.set_defaults(func=sync_record)
     s = sub.add_parser("show", help="Print one record as JSON")
     s.add_argument("--project-root", required=True); s.add_argument("--job-id", required=True)
