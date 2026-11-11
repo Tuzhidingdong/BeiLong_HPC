@@ -1,99 +1,121 @@
 # BSCC-A connection profile
 
-This profile separates **user-supplied values** from details that must be confirmed on the live cluster. It was prepared from the project owner's configuration notes; this file is not evidence of a successful SSH login.
+This file separates verified workstation/connection facts from cluster facts that still require live discovery. Never place passwords, private key contents, or passphrases here.
 
-## Client
+## Workstation and SSH identity
 
-| Item | Value | Status |
+| Item | Verified value | Evidence/status |
 |---|---|---|
-| Operating system | Windows | User supplied |
-| Shell | PowerShell | User supplied |
-| Local workspace | `F:\cp2k practical\Beilong_HPC` | User supplied |
-| Local analysis tools | Python (ASE, pymatgen, NumPy, SciPy, pandas, Matplotlib), Multiwfn, VESTA | User supplied |
+| Operating system | Windows | User workstation |
+| Shell | PowerShell | User workstation |
+| Current repository/workspace example | F:\cp2k practical\Beilong_HPC | User-provided checkout; not a universal project root |
+| Windows OpenSSH executable | C:\Windows\System32\OpenSSH\ssh.exe | Successfully used |
+| Dedicated SSH config | %USERPROFILE%\.ssh\config_bscc_a | Alias resolution and login verified |
+| SSH alias | bscc-a | Successfully connected with -F config_bscc_a |
+| SSH-agent | Windows OpenSSH ssh-agent | User enabled automatic startup and loaded the key |
+| Local private key filename | id_ed25519_bscc_a | Local only; never commit or copy to the cluster |
+| Local Ed25519 public-key fingerprint | SHA256:4K7mFKtsjD0fNO3pfMUW4mr9KdBzydESphwSTBHAnzI | Matched local private/public key pair and accepted by server |
+| Dedicated known-hosts file | %USERPROFILE%\.ssh\known_hosts_paracloud_hk | Local host identity store |
+| Server host-key fingerprint | SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0 | 3072-bit RSA fingerprint was scanned and verified; strict host-key checking used |
 
-## BSCC-A connection
+The repository contains no credentials. The path and filenames above describe the local workstation setup; they do not authorize an Agent to read or print private key material.
 
-| Item | Value | Status |
-|---|---|---|
-| Platform/partition context | Beijing Super Cloud Computing Center, BSCC-A | User supplied |
-| Login-node label | `ln24%bscc-a` | User supplied; confirm literal hostname/partition representation after login |
-| Internal login IP | `172.20.3.5` | User supplied; likely reachable only within the site's network |
-| Primary workstation endpoint | `36.103.203.5` | User supplied |
-| Backup gateway | `47.94.16.87` | User supplied; independent host-key verification required |
-| SSH port | `22` | User supplied |
-| Linux username | `sc50837` | User supplied |
-| RSA host-key fingerprint | `SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0` | Exact 3072-bit RSA fingerprint match observed on 2026-11-11; written to dedicated local file `~/.ssh/known_hosts_beilong_bscc_a`; login was attempted but server rejected the supplied account password as too weak |
-| Authentication method/private-key path | Not recorded | Discover locally; never commit credentials |
+## Verified BSCC-A endpoint
 
-The public endpoint is the primary connection target for the workstation configuration. Do not replace it with `172.20.3.5` unless the workstation is demonstrably on a network that can route to that private address.
+| Item | Verified value |
+|---|---|
+| Platform | Beijing Super Cloud Computing Center |
+| Partition context | BSCC-A |
+| Public SSH endpoint | ssh.cn-hongkong-1.paracloud.com |
+| SSH port | 22 |
+| SSH login name | sc50837@BSCC-A |
+| Local alias | bscc-a |
+| Login account reported by whoami | sc50837 |
+| Home directory observed | /public1/home/sc50837 |
+| Login-node examples observed | ln23, ln24, ln25 |
 
-## Windows OpenSSH configuration
+The ParaCloud gateway dynamically allocates a login node. Treat ln23/ln24/ln25 as historical observations, not fixed endpoint names. Always use the gateway alias and query hostname after connecting. Do not connect directly to an old internal login-node address.
 
-Append the following host entry to `$env:USERPROFILE\.ssh\config` (create the directory/file if needed). Do not put a private-key path here unless the user has identified the correct local key.
+The backup gateway 47.94.16.87 appeared in earlier user-supplied notes but was not independently verified for this key or host identity. Do not silently substitute it. It requires a separate endpoint and host-key verification before use.
 
-```sshconfig
-Host beilong-bscc-a
-    HostName 36.103.203.5
-    User sc50837
-    Port 22
-    ServerAliveInterval 30
-    ServerAliveCountMax 3
-    StrictHostKeyChecking yes
-```
+## Required invocation
 
-If the existing SSH configuration already defines this alias, inspect it and avoid adding a duplicate entry. The backup gateway must use a separate alias and its own host-key fingerprint; do not assume it presents the same key.
+Always use the dedicated config file so unrelated SSH configuration (including UCAS entries) is isolated:
 
-## Verify the RSA fingerprint before accepting the host
+~~~powershell
+$SshExe = "$env:WINDIR\System32\OpenSSH\ssh.exe"
+$ScpExe = "$env:WINDIR\System32\OpenSSH\scp.exe"
+$SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
 
-In PowerShell:
+& $SshExe -F $SshConfig -G bscc-a
+& $SshExe -F $SshConfig bscc-a "whoami; hostname -f; pwd -P"
+~~~
 
-```powershell
-ssh-keyscan -T 5 -p 22 -t rsa 36.103.203.5 2>$null |
-    ssh-keygen -lf - -E sha256
-```
+Expected username is sc50837. Hostname is dynamic.
 
-The output must contain the exact fingerprint. On 2026-11-11, the workstation returned a 3072-bit RSA key whose SHA-256 fingerprint exactly matched the value below. This confirms the scanned key matches the user-supplied fingerprint; it does not by itself confirm successful account login. The key had not yet been added to `known_hosts` at the time of that test:
+For file transfer:
 
-```text
+~~~powershell
+& $ScpExe -F $SshConfig "$LocalFile" "bscc-a:$RemoteDirectory/"
+~~~
+
+Do not invoke the alias without -F config_bscc_a in automated workflows. Do not append a BSCC entry to the default ~/.ssh/config, rewrite existing entries, or alter another service's key.
+
+## SSH-agent behavior
+
+The local config allows the Windows OpenSSH agent to provide the unlocked Ed25519 key. The user has configured ssh-agent to start automatically and AddKeysToAgent is enabled in the dedicated config.
+
+A helper may verify the loaded key with:
+
+~~~powershell
+ssh-add -l
+~~~
+
+If the key is absent, ask the user to unlock it locally using ssh-add with the local key path. Never ask the user to send a passphrase in chat, never store it, and never write it to a file. A Windows restart may require the key to be added to the agent again. Non-interactive helpers should use BatchMode=yes and report the missing agent key rather than block on an interactive prompt.
+
+If Antigravity is running under a different Windows account, WSL, container, or isolated execution environment, it may not see the same Windows agent or SSH config. Verify the executable, user context, config path, and a read-only identity command before assuming agent reuse.
+
+## Host-key and authentication troubleshooting
+
+The expected server RSA fingerprint is:
+
+~~~text
 SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0
-```
+~~~
 
-If it does not match, returns no key, or returns multiple unexpected identities, stop and confirm the fingerprint/endpoint with the cluster administrator. Do not bypass the mismatch with `StrictHostKeyChecking=no`.
+The fingerprint was checked against the gateway endpoint and stored in the dedicated known-hosts file. StrictHostKeyChecking is enabled. Do not disable it to bypass a changed or missing host key.
 
-Only after a successful comparison, add the verified key to the user's known-hosts file:
+The local Ed25519 key pair fingerprint is:
 
-```powershell
-$sshDir = Join-Path $env:USERPROFILE ".ssh"
-New-Item -ItemType Directory -Path $sshDir -Force | Out-Null
-ssh-keyscan -H -T 5 -p 22 -t rsa 36.103.203.5 |
-    Add-Content -LiteralPath (Join-Path $sshDir "known_hosts") -Encoding ascii
-```
+~~~text
+SHA256:4K7mFKtsjD0fNO3pfMUW4mr9KdBzydESphwSTBHAnzI
+~~~
 
-Then test:
+This fingerprint is not a password or secret. Never print the private key itself.
 
-```powershell
-ssh beilong-bscc-a "hostname; hostname -f; whoami; pwd"
-```
+If login fails:
+1. Check the exact dedicated config with ssh -G -F config_bscc_a bscc-a.
+2. Check ssh-agent state with ssh-add -l; never request the passphrase in chat.
+3. Check the gateway and host-key error. Stop on a host-key mismatch.
+4. Use -vv only when the concise error does not identify DNS, routing, key selection, host identity, or authentication.
+5. Do not repeatedly retry credentials or modify the server's authentication configuration.
 
-Expected username: `sc50837`. Record the actual `hostname`, `hostname -f`, and default `pwd`; do not infer them from the supplied label alone.
+## Verified remote identity
 
-## Connection troubleshooting
+A successful session returned:
 
-1. Check local OpenSSH availability: `Get-Command ssh,scp,ssh-keyscan,ssh-keygen`.
-2. Check the alias resolution: `ssh -G beilong-bscc-a`.
-3. Test the primary endpoint once. Use `ssh -vv beilong-bscc-a` only when the concise failure does not identify DNS, routing, key, or authentication.
-4. Do not repeatedly retry credentials. Authentication should use the key or method authorized by BSCC.
-5. Use `47.94.16.87` only as an explicitly configured fallback after its own host key has been confirmed independently.
-6. Never copy the private key to the cluster, repository, logs, or agent context.
+~~~text
+whoami: sc50837
+hostname -f: ln23 or ln25, depending on the session
+SSH endpoint: ssh.cn-hongkong-1.paracloud.com:22
+~~~
 
-## Storage facts
+The gateway can allocate different login nodes. This is expected.
 
-The user's notes identify `/public1`, `/public3`, and `/public4` as possible working storage prefixes. The selected `module.sh` is determined by the actual remote working directory. The user also reported a default storage quota of **500 GB**; treat this as a supplied nominal value, not proof of the current quota on every filesystem or project directory. Confirm the effective quota and the user's home path with live commands.
+## Storage and connectivity notes
 
-The supplied storage quota command is:
-
-```bash
-lfs quota -uh "$USER" ~
-```
-
-For a project directory on another mount, query that actual path as well; do not assume the home directory and project directory are on the same filesystem.
+- The user's HOME was observed as /public1/home/sc50837.
+- The user reported a nominal default storage quota of 500 GB. Confirm the effective quota on the actual project filesystem with lfs quota; do not treat 500 GB as a verified current quota.
+- The verified Modules initialization path for the observed /public1 mount is /public1/soft/modules/module.sh.
+- /public3 and /public4 module paths were previously supplied as possible mounts; verify the actual working-directory prefix and readability before using them.
+- The login node has an internet proxy available according to the user's observation. Compute nodes do not have direct internet access. Do not assume a login-node proxy is inherited by batch jobs or embed proxy credentials in scripts.
