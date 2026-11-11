@@ -1,3 +1,5 @@
+> **Historical note — superseded on 2026-11-11.** This was the initial password-based connection attempt, before the dedicated Ed25519 key and ParaCloud gateway alias were configured. The owner later completed public-key login successfully through the verified alias bscc-a; see [the latest SSH validation record](../validation/2026-11-11-ssh-connection.md). Do not interpret the failed password attempt below as the current connection state.
+
 # Acceptance attempt — 2026-11-11
 
 ## Current result
