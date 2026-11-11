@@ -1,0 +1,18 @@
+# Local HPC project configuration and job records
+hpc-project.json
+.hpc-local/
+.hpc-staging/
+.hpc-job-records/
+
+# Credentials and SSH material must never enter this repository
+.ssh/
+known_hosts
+*.pem
+*.key
+id_rsa
+id_ed25519
+id_ecdsa
+
+# Transient scheduler output from local tests
+slurm-*.out
+slurm-*.err
