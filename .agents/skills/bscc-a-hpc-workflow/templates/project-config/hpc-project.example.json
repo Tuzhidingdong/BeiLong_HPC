@@ -27,7 +27,9 @@
       "/public3": "/public3/soft/modules/module.sh",
       "/public4": "/public4/soft/modules/module.sh"
     },
-    "quota_check_command": "lfs quota -uh \"$USER\" \"$PWD\""
+    "quota_check_command": "lfs quota -uh \"$USER\" \"$PWD\"",
+    "reported_default_quota_gb": 500,
+    "quota_status": "user-reported-default; verify live on the target filesystem"
   },
   "project": {
     "slug": "replace-with-project-slug",
