@@ -32,22 +32,22 @@ BeiLong_HPC/
 The initial workstation path supplied for this project is:
 
 ```text
-F:\\cp2k practical\\Beilong_HPC
+F:\cp2k practical\Beilong_HPC
 ```
 
 When this repository itself is that workspace, the Skill is already in its project-local location and no installation step is needed. To copy the Skill into a different workspace:
 
 ```powershell
-.\\install.ps1 -WorkspacePath "F:\\path\\to\\another-project"
+.\install.ps1 -WorkspacePath "F:\path\to\another-project"
 ```
 
 Use `-Force` only when intentionally updating an existing installed copy:
 
 ```powershell
-.\\install.ps1 -WorkspacePath "F:\\path\\to\\another-project" -Force
+.\install.ps1 -WorkspacePath "F:\path\to\another-project" -Force
 ```
 
-The installer only copies local Skill files. It does not alter SSH configuration, connect to BSCC, upload files, install software, or submit jobs.
+The installer only copies local Skill files. It does not alter SSH configuration, connect to BSCC, upload files, install software, or submit jobs. Updating an installed copy preserves unrelated local files in the Skill directory.
 
 ## Connection
 
@@ -57,10 +57,12 @@ The supplied RSA SHA-256 fingerprint must be checked before adding the host key 
 
 ## First connection and environment discovery
 
-After configuring the local SSH alias and verifying the host key, run the read-only probe from the intended remote project directory:
+After configuring the local SSH alias and verifying the host key, run the read-only probe from the intended remote project directory. Windows PowerShell does not support Bash-style `< file` redirection, so use `cmd.exe` for the input redirection:
 
 ```powershell
-ssh beilong-bscc-a "bash -s" < .\\.agents\\skills\\bscc-a-hpc-workflow\\scripts\\bscc_a_probe.sh
+$probe = (Resolve-Path ".\.agents\skills\bscc-a-hpc-workflow\scripts\bscc_a_probe.sh").Path
+$cmd = 'ssh beilong-bscc-a bash -s < "' + $probe + '"'
+cmd.exe /d /c $cmd
 ```
 
 The probe reports identity, the current storage mount, quota output, Slurm partitions/account associations, and the module environment. It does not submit jobs or modify project files. If the remote project has not yet been assigned to a storage mount, first inspect the available locations and agree on the project root; do not create one by guess.
