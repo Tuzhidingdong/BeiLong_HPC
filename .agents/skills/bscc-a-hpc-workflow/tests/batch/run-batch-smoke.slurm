@@ -388,7 +388,8 @@ test_plumed() {
 
 test_gaussian() {
     G16_BIN=$(command -v g16 2>/dev/null || true)
-    [ -n "$G16_BIN" ] || G16_BIN=$HOME/apps/g16/g16
+    [ -n "$G16_BIN" ] || G16_BIN=$ROOT/apps/g16/g16
+    [ -x "$G16_BIN" ] || G16_BIN=$HOME/apps/g16/g16
     [ -x "$G16_BIN" ] || return 77
     G16_DIR=$(dirname "$G16_BIN")
     PROFILE=$G16_DIR/bsd/g16.profile
