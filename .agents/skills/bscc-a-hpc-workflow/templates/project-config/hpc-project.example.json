@@ -1,40 +1,56 @@
 {
   "schema_version": 1,
-  "connection_alias": "beilong-bscc-a",
+  "connection_alias": "bscc-a",
   "connection": {
-    "host": "36.103.203.5",
+    "ssh_config_path": "%USERPROFILE%\\.ssh\\config_bscc_a",
+    "ssh_executable": "%WINDIR%\\System32\\OpenSSH\\ssh.exe",
+    "scp_executable": "%WINDIR%\\System32\\OpenSSH\\scp.exe",
+    "ssh_agent": "Windows OpenSSH ssh-agent",
+    "endpoint": "ssh.cn-hongkong-1.paracloud.com",
     "port": 22,
-    "username": "sc50837",
-    "backup_gateway": "47.94.16.87",
-    "host_key_fingerprint_sha256": "SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0"
+    "ssh_login": "sc50837@BSCC-A",
+    "host_key_fingerprint_sha256": "SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0",
+    "known_hosts_file": "%USERPROFILE%\\.ssh\\known_hosts_paracloud_hk",
+    "private_key_path": "%USERPROFILE%\\.ssh\\id_ed25519_bscc_a",
+    "credentials_in_repository": false
   },
   "cluster": {
     "name": "Beijing Super Cloud Computing Center",
     "partition_context": "BSCC-A",
-    "login_node_label_reported": "ln24%bscc-a",
-    "internal_login_ip_reported": "172.20.3.5"
+    "linux_user": "sc50837",
+    "home_directory_observed": "/public1/home/sc50837",
+    "login_node": "dynamically assigned; never hard-code a node name"
   },
   "slurm": {
     "account": null,
     "default_partition": null,
     "default_qos": null,
-    "require_live_discovery_before_submission": true
+    "require_live_discovery_before_submission": true,
+    "observed_partitions": [
+      "amd_256", "amd_512", "amd_1T", "amd_2T",
+      "amd_test", "amd_16core", "amd_fast"
+    ]
   },
   "storage": {
     "remote_project_root": null,
-    "module_init_by_mount": {
-      "/public1": "/public1/soft/modules/module.sh",
-      "/public3": "/public3/soft/modules/module.sh",
-      "/public4": "/public4/soft/modules/module.sh"
+    "confirmed_module_init_by_mount": {
+      "/public1": "/public1/soft/modules/module.sh"
     },
     "quota_check_command": "lfs quota -uh \"$USER\" \"$PWD\"",
     "reported_default_quota_gb": 500,
-    "quota_status": "user-reported-default; verify live on the target filesystem"
+    "quota_status": "user-reported; verify on the actual project filesystem"
   },
   "project": {
     "slug": "replace-with-project-slug",
     "remote_directory": null,
-    "default_policy": "local-workspace-is-authoritative"
+    "default_policy": "active-local-workspace-is-authoritative"
+  },
+  "execution": {
+    "compute_jobs_use_slurm": true,
+    "login_node_calculation_allowed": false,
+    "login_node_parallel_compilation_process_limit": 2,
+    "compute_node_external_internet": false,
+    "login_node_proxy_available": "user-observed; follow site policy"
   },
   "transfer": {
     "method": "scp",
@@ -46,9 +62,7 @@
     "on_local_filename_conflict": "skip_if_identical_else_jobid_suffix"
   },
   "software": {
-    "candidate_modules": [
-      "mpi/oneAPI/2022.1"
-    ],
+    "candidate_modules": ["mpi/oneAPI/2022.1"],
     "candidate_modules_are_not_validated": true,
     "never_assume_gpu_support": true
   }

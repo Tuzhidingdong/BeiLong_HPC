@@ -1,160 +1,165 @@
 ---
 name: bscc-a-hpc-workflow
-description: Operate Beijing Super Cloud Computing Center (BSCC) A partition from a local Windows/PowerShell project using verified SSH, storage-aware Environment Modules initialization, Slurm job submission and monitoring, bounded log inspection, checksum-verified SCP transfers, and selective result retrieval. Use when the user asks to connect to BSCC-A, inspect the cluster, prepare or submit calculations, monitor jobs, inspect software modules, or retrieve results.
+description: Operate the BSCC-A HPC cluster from the active local Windows project using the verified ParaCloud SSH endpoint, Windows OpenSSH agent, Slurm, storage-aware Modules, selective SCP transfers, local job records, and evidence-based resource review.
 ---
 
 # BSCC-A HPC Remote Workflow
 
-## Mission and operating model
+## Mission
 
-Keep the authoritative project workspace on the local Windows machine. Use BSCC-A as a remote compute environment, not as the primary development workspace.
+The active local project is authoritative. BSCC-A is a remote execution target, not a remote desktop, mounted drive, or replacement for local development.
 
-- **Local Windows workspace:** input preparation, scripts, Python analysis (ASE, pymatgen, NumPy, SciPy, pandas, Matplotlib), visualization (Multiwfn/VESTA), and manuscript work.
-- **Remote BSCC-A:** application execution, Slurm jobs, checkpoints, large trajectories, and outputs that do not need local analysis.
-- **Transport:** OpenSSH for commands/status; SCP for explicitly selected files. Use rsync only after confirming it exists on both endpoints.
-- Do not mount remote storage as a Windows drive, and do not move the development workspace to a login node.
+- Keep input preparation, scripts, Python analysis, visualization, and manuscript work local.
+- Run substantive scientific calculations through Slurm on compute nodes.
+- Keep large trajectories, checkpoints, and intermediate outputs on BSCC-A unless retrieval is requested.
+- Resolve the active workspace from the current project context. Never hard-code a local workspace or reuse another project's remote directory.
 
-Read the relevant reference before acting:
-- Connection identity, host-key fingerprint, and supplied endpoint: [bscc-a-profile.md](references/bscc-a-profile.md)
-- Slurm discovery, job submission, storage and retrieval: [slurm-and-storage.md](references/slurm-and-storage.md)
-- Environment Modules and software discovery: [software-environment.md](references/software-environment.md)
+Read the relevant references:
+- Connection: [bscc-a-profile.md](references/bscc-a-profile.md)
+- Slurm and storage: [slurm-and-storage.md](references/slurm-and-storage.md)
+- Modules/software: [software-environment.md](references/software-environment.md)
+- Job records and diagnosis: [advanced-operations.md](references/advanced-operations.md)
 
-## Known connection profile
+## 1. Connection
 
-The local OpenSSH alias is `beilong-bscc-a`. The user-supplied primary endpoint is `36.103.203.5:22`, username `sc50837`. The internal address `172.20.3.5` and login-node label `ln24%bscc-a` are recorded as supplied site details; do not assume the internal address is reachable directly from the workstation or that the label is the literal output of `hostname`.
+The verified local SSH alias is **bscc-a**, defined in **%USERPROFILE%\\.ssh\\config_bscc_a**. It targets the official ParaCloud endpoint **ssh.cn-hongkong-1.paracloud.com:22** with SSH login **sc50837@BSCC-A**. The gateway may assign a different login node each time; never hard-code ln23, ln24, ln25, or any other transient node.
 
-Before any remote operation, verify the host key and perform a small identity check if the current connection state is uncertain:
+Always use the dedicated configuration explicitly in PowerShell:
 
-```powershell
-ssh beilong-bscc-a "hostname; hostname -f; whoami; pwd"
-```
+~~~powershell
+$Ssh = "$env:WINDIR\System32\OpenSSH\ssh.exe"
+$Scp = "$env:WINDIR\System32\OpenSSH\scp.exe"
+$SshConfig = "$env:USERPROFILE\.ssh\config_bscc_a"
+& $Ssh -F $SshConfig bscc-a "whoami; hostname -f; pwd -P"
+~~~
 
-The expected login username is `sc50837`. Compare the observed host identity with the profile; if it does not match, stop and investigate rather than continuing against an unknown host. Do not repeatedly retry failed passwords or change server authentication settings.
+Expected whoami: **sc50837**. Stop if the identity or strict host-key verification differs. Host-key details are in the connection reference.
 
-Never read, print, copy, upload, or commit private SSH keys. Never store passwords, access tokens, or private keys in project configuration files or this repository.
+### Windows SSH Agent
 
-## Task routing
+The local Ed25519 private key never leaves the workstation and is never committed. Windows OpenSSH ssh-agent is configured to start automatically. Before remote work, check that the expected key is available:
 
-### Read-only inspection
+~~~powershell
+& "$env:WINDIR\System32\OpenSSH\ssh-add.exe" -l
+~~~
 
-For requests to inspect connectivity, identity, queue, job state, storage, software modules, or logs, run the minimum targeted read-only command and report only relevant output. Do not run a broad diagnostic script when a single command answers the question.
+If the key is absent, ask the user to unlock it locally with ssh-add. Never request the passphrase in chat or put it into a command/script. After Windows restart, the key may need to be added to the Agent again. Do not edit the user's global SSH config or UCAS entries.
+
+Antigravity must use the same Windows ssh.exe, config_bscc_a, Windows user session, and Agent. WSL/Linux, another Windows user, or an isolated runtime may not see the same Agent; validate separately.
+
+## 2. Least-action task routing
+
+For a narrow status question, run one relevant read-only command. Do not launch the full bscc_a_probe.sh unless the user asks for a baseline discovery or the initial environment genuinely needs it.
 
 Examples:
 
-```powershell
-ssh beilong-bscc-a "squeue -u sc50837"
-ssh beilong-bscc-a "sinfo -o '%P %a %l %D %C'"
-ssh beilong-bscc-a 'lfs quota -uh "$USER" "$PWD"'
-ssh beilong-bscc-a "tail -n 60 '/absolute/path/to/job.log'"
-```
+~~~powershell
+& $Ssh -F $SshConfig bscc-a "squeue -u sc50837"
+& $Ssh -F $SshConfig bscc-a "sinfo -o '%P %a %l %D %C'"
+& $Ssh -F $SshConfig bscc-a 'lfs quota -uh "$USER" "$PWD"'
+~~~
 
-Bound log output. Prefer `tail`, `grep`, and targeted `sed` ranges. Never print or download multi-gigabyte application output or trajectory files just to inspect progress.
+When preparing a named calculation:
 
-### Storage-aware module initialization
+1. Resolve the active local workspace and primary application input.
+2. Inspect only the primary input and its explicit dependencies.
+3. Keep original local inputs unchanged; normalize a staging copy of Linux scripts.
+4. Read hpc-project.json if it exists. Do not invent a remote project root; agree on one if missing.
+5. Check the destination and target-filesystem quota before transfer.
+6. Discover live Slurm association, partition access, QoS, limits, and availability.
+7. Load only a verified module and confirm the executable/build/MPI stack.
+8. Inspect the complete script and resource request before submission.
 
-The module initialization script depends on the storage mount containing the actual project working directory. Resolve the real path with `pwd -P`, then use exactly one matching script:
+Do not upload the full workspace, hidden folders, caches, checkpoints, or unrelated files by default.
 
-- `/public1/...` → `source /public1/soft/modules/module.sh`
-- `/public3/...` → `source /public3/soft/modules/module.sh`
-- `/public4/...` → `source /public4/soft/modules/module.sh`
+### SCP and script normalization
 
-Do not select the module script based on a remembered default, login-node home, or an unrelated directory. Initialize Modules again inside every non-interactive SSH command and every Slurm batch script; do not assume an interactive login environment is inherited by batch jobs.
+Use the same dedicated config for transfers:
 
-The user supplied `mpi/oneAPI/2022.1` as an initial module example. Treat it as **unverified** until the live cluster confirms it with `module avail` / `module show`, and confirm that it is the correct compiler/MPI stack for the target application. Do not load it automatically for every calculation. Never stack unrelated MPI/compiler implementations without evidence.
+~~~powershell
+& $Scp -F $SshConfig $LocalFile "bscc-a:$RemoteDirectory/"
+~~~
 
-### Preparing and uploading local inputs
+Use an explicit file list. For .sh, .bash, .slurm, and .sbatch, normalize a staging copy to UTF-8 without BOM and LF-only with scripts/normalize_slurm.ps1. Do not rewrite the original. Recalculate SHA-256 after normalization and compare local and remote hashes before submission. Stop if hashes differ.
 
-When the user explicitly asks to upload or submit a named calculation:
+Never overwrite remote files silently. Never transfer private keys, passphrases, passwords, or tokens.
 
-1. Resolve the local project root and exact primary application input. Inventory the files referenced by the input (for example, CP2K include files, basis/potential files, coordinate/topology files, or scripts). Do not upload unrelated files, hidden folders, checkpoints, or the whole project by default.
-2. Read the project configuration, if present, and resolve the intended remote project directory. If no remote root has been agreed, inspect the available filesystems and ask once for the intended storage root; do not invent a remote path.
-3. Check remote destination existence, quota, and available space. Create only the specifically requested project/job directory. Never overwrite remote data silently.
-4. Use SCP for the explicit file list. Quote paths, reject newline-containing paths, and avoid constructing shell commands from untrusted filenames. Prefer simple remote paths without spaces.
-5. For Linux-executed files (`.sh`, `.bash`, `.slurm`, `.sbatch`), stage a copy locally and normalize it to UTF-8 without BOM and LF-only before transfer. Never rewrite the user's original file merely to meet Linux line-ending requirements.
-6. Verify each transferred file using SHA-256 on both ends. Use `Get-FileHash -Algorithm SHA256` locally and `sha256sum` remotely.
-7. Keep original local inputs unchanged.
+## 3. Slurm submission
 
-If `sbatch` reports DOS/CRLF line endings, stop before retrying: normalize the staged local script, re-upload it, recalculate and compare hashes, then submit once. Do not repeatedly submit while troubleshooting line endings.
-
-### Slurm submission
-
-All substantial calculations must run through Slurm. Never run CP2K, DFT/MD, LAMMPS, ORCA, or another production workload directly on the login node.
+Never run CP2K, DFT/MD, LAMMPS, ORCA, or other production workloads directly on a login node.
 
 Before submission:
-- Query the live partitions, account association, QoS, time limits, node resources, and availability. Do not assume a partition name, account name, QoS, or default resource policy.
-- Confirm that the user's account is allowed on the selected partition.
-- Check the actual working directory and source the matching `/publicN/soft/modules/module.sh`.
-- Inspect the requested application module, executable path, compiler/MPI dependency stack, and any license/access requirement.
-- Match nodes, tasks, CPUs per task, memory, GPU resources, and wall time to the input and the user's request. Do not silently request node maxima or copy resource values from another cluster.
-- Generate the batch script in the calculation directory and inspect the complete script before submission.
-- Use a unique job directory; preserve existing data.
+- Recheck sinfo and the current account association.
+- Do not assume account, QoS, default partition, or GPU access.
+- Use the observed amd_* partitions only as discovery hints; verify current availability and account access.
+- Match node/task/thread/memory/time requests to the input and application parallel model. Do not request the node maximum silently.
+- Login-node compilation is limited to at most two parallel processes according to the user's site guidance. Larger builds belong in a compute allocation.
+- Compute nodes have no general external internet access in the user's observations. Do not rely on pip/conda/downloads during a compute job.
+- Select the Modules initialization script from the physical remote working directory and repeat it inside every batch script.
+- Use a unique calculation directory and preserve existing data.
 
-A direct user instruction to submit a specified calculation authorizes submission once the exact inputs, working directory, module, and resource request are determined. If a choice materially affects queue time, resource consumption, or feasibility and cannot be safely inferred, provide a concise preview and ask one focused question. Do not ask for repeated confirmation for routine status checks.
+A clear request to submit a specified calculation authorizes submission once inputs, destination, application environment, and resources are resolved. Ask one focused question when an important choice remains ambiguous. Do not submit a smoke test or benchmark merely because the Skill was installed.
 
-Submit with the verified alias:
+Capture the returned Job ID:
 
-```powershell
-ssh beilong-bscc-a "cd '/absolute/remote/job/directory' && sbatch job.slurm"
-```
+~~~powershell
+$SubmitOutput = & $Ssh -F $SshConfig bscc-a "cd '$RemoteDirectory' && sbatch '$BatchScript'"
+if ($LASTEXITCODE -ne 0) { throw "sbatch failed" }
+$SubmitText = $SubmitOutput -join [Environment]::NewLine
+$Match = [regex]::Match($SubmitText, "Submitted batch job (\d+)")
+if (-not $Match.Success) { throw "No Slurm Job ID was returned: $SubmitText" }
+$JobId = $Match.Groups[1].Value
+~~~
 
-Capture and report the returned Job ID. Do not claim that a job was submitted until `sbatch` returns a Job ID.
+Only claim submission after Slurm returns a Job ID. Then create the local record using scripts/bscc_a_job_record.py.
 
-### Monitoring and diagnosis
+## 4. Monitoring and success criteria
 
 Use Slurm as the source of truth:
+- Queue: squeue -j JOB_ID
+- User queue: squeue -u sc50837
+- Live details: scontrol show job JOB_ID
+- Allocation status: sacct -X -j JOB_ID --format=JobIDRaw,JobName,Partition,State,Elapsed,AllocCPUS,ReqMem,ExitCode
+- Step metrics: sacct -j JOB_ID --format=JobIDRaw,State,Elapsed,AllocCPUS,NTasks,MaxRSS,MaxRSSNode,MaxRSSTask,ExitCode,NodeList
 
-- Live queue: `squeue -j JOB_ID`
-- User queue: `squeue -u sc50837`
-- Detailed live job: `scontrol show job JOB_ID`
-- Allocation state and exit code: `sacct -X -j JOB_ID --format=JobIDRaw,JobName,Partition,State,Elapsed,AllocCPUS,ReqMem,ExitCode`
-- Step-level utilization: `sacct -j JOB_ID --format=JobIDRaw,State,Elapsed,AllocCPUS,NTasks,MaxRSS,MaxRSSNode,MaxRSSTask,ExitCode,NodeList`
-- Bounded scheduler logs: `tail -n 80 slurm-JOB_ID.out` and the corresponding stderr file, if configured.
+A missing squeue row does not prove success. Query accounting after completion. MaxRSS is a per-task maximum, not aggregate MPI job memory.
 
-A job disappearing from `squeue` does not prove success. Check `sacct` and the application log. Distinguish PENDING, RUNNING, COMPLETED, FAILED, TIMEOUT, OUT_OF_MEMORY, CANCELLED, NODE_FAIL, and other states as reported by the live scheduler. Separate scheduler failure from application-level input, convergence, or runtime errors.
+Keep local records under **<active-project>/.agents/skills/bscc-a-hpc-workflow/.hpc/job-records/**. They store explicit input/script SHA-256 values, the Job ID, requested resources, remote directory, scheduler observations, application check, and retrieved results. The helper defaults to alias bscc-a and config_bscc_a. Do not place the local ledger in Git.
 
-For scientific applications, require both successful scheduler completion/exit code and an application-specific normal-termination marker plus expected output artifacts. Scheduler success alone does not establish scientific correctness or convergence.
+A scientific job is PASS only when Slurm is COMPLETED, exit code is 0:0, the application-specific normal-termination marker is present, and expected output artifacts exist. Scheduler completion alone does not establish convergence or scientific validity.
 
-Do not use early-closing pipelines such as `application --version | head -n 4` under `set -o pipefail`: the upstream process may receive SIGPIPE and produce a misleading failure. Redirect verbose output to a temporary file before inspecting a bounded range, or use a reader that consumes the complete stream.
+## 5. Resource advice and diagnosis
 
-### Result retrieval
+Use the resource advisor only when matching successful **production** records exist for the same software, exact module, and workload class. Exclude smoke and benchmark runs. If evidence is absent or mismatched, report INSUFFICIENT_EVIDENCE and invent no resource estimate.
 
-**Default local destination: the directory containing the primary local application input. Do not create a separate results/output/download directory.**
+For multi-task/MPI jobs, one task's MaxRSS is not total memory. Numeric memory advice requires verified whole-job peak data or a matching single-task run. Advice never edits a batch script or submits a job.
 
-1. Resolve the primary local input file used by the remote calculation (for example, the local CP2K `.inp`). Retrieve selected result files directly into that file's parent directory.
-2. If there are multiple inputs in different directories, use the directory of the main input passed to the application, not an auxiliary include/coordinate file.
-3. If the original local input path is unavailable, consult a saved job record. If it still cannot be resolved, ask for the intended destination rather than creating a folder by guess.
-4. Keep large trajectories, restart data, and checkpoints on BSCC storage unless the user explicitly requests them.
-5. Before downloading, report the selected files and approximate sizes when available.
-6. Use SCP for an explicit file list, then verify SHA-256 locally.
-7. Never overwrite an existing local file silently. If the same basename exists, compare hashes: skip if identical; if different, preserve the existing file and save the remote copy under a collision-safe name in the same input directory (for example, `H2O.123456.out`).
-8. Never recursively download a full calculation directory by default.
+Use scripts/bscc_a_job_diagnose.sh for one Job ID and explicitly named logs. Keep scans bounded. Separate scheduler/resource, environment/launcher, missing dependency/input, application, and scientific causes. Never automatically increase resources, cancel, or resubmit.
 
-## Windows-to-Linux line endings
+## 6. Result retrieval
 
-Use a staging copy for Slurm and shell files, then run:
+Default local destination is the parent directory of the primary local application input. Do not create a results/output/downloads directory by default.
 
-```powershell
-.\\.agents\\skills\\bscc-a-hpc-workflow\\scripts\\normalize_slurm.ps1 -Path ".\\.hpc-staging\\job.slurm"
-```
+Retrieve only named files, report their sizes, use SCP with -F $SshConfig, and verify SHA-256. Keep large trajectories, restart data, and checkpoints remote unless requested. If the local basename exists, skip if hashes match; otherwise preserve it and use a Job-ID suffix in the same directory. Record retrieved file path, size, and hash.
 
-This helper writes UTF-8 without BOM and LF-only line endings. Recalculate SHA-256 after normalization; do not compare a pre-normalization hash with the uploaded file's hash.
+## 7. Project config
 
-## Project configuration
+Create hpc-project.json from templates/project-config/hpc-project.example.json only when a project-specific remote mapping is needed. Leave remote project root, Slurm account, QoS, and application modules unset until chosen or discovered. Do not overwrite an existing config.
 
-Create a local `hpc-project.json` from [hpc-project.example.json](templates/project-config/hpc-project.example.json). The example contains only the supplied connection identity and safe transfer defaults. Populate the remote project root, Slurm account/partition/QoS, and software module choices only after live discovery. Keep workstation-specific and sensitive settings out of Git.
+## Safety
 
-## Safety boundaries
+- Read-only identity, queue, partition, quota, module, and bounded-log queries are allowed when relevant.
+- Upload only explicitly inventoried inputs.
+- Never delete/overwrite data, clean directories, change permissions, cancel jobs, or change account/SSH configuration without authorization.
+- Never modify %USERPROFILE%\\.ssh\\config, UCAS key material, or unrelated known-hosts files.
+- Never ask for or expose private keys, passphrases, passwords, or tokens.
+- Never bypass host-key checking or silently switch endpoints.
+- Never infer GPU support from a partition name; require application-level runtime evidence.
+- Never reuse another cluster's account, partition, QoS, module, filesystem, or resource defaults.
+- Never run scientific calculations or long compilation on a login node.
 
-- Read-only status queries and bounded log inspection are autonomous.
-- Upload only user-selected inputs. Do not overwrite remote inputs or results without explicit permission.
-- Do not delete remote files, clean project directories, cancel jobs, or alter permissions outside the user's requested setup without explicit permission.
-- Do not change SSH server settings, `authorized_keys`, or account configuration as part of normal job operations.
-- Do not execute commands copied from public example directories without auditing them; examples may contain obsolete partitions, module names, or other users' accounts.
-- Do not install software globally or modify administrator-owned directories.
-- Do not assume a storage quota is unlimited. Use the live quota command for the actual storage mount.
-- Do not infer GPU support from a partition name or visible GPU device. Verify the target application's build and runtime on an allocated compute node.
-- Never expose private keys, passwords, tokens, or unrelated users' data.
+## Validation boundary
 
-## Current implementation limits
+Validated from user-supplied console output on 2026-11-11: official ParaCloud endpoint, dedicated Windows alias, strict host-key checking, Ed25519 authentication, Windows Agent configuration, whoami=sc50837, dynamic login-node assignment, and home path /public1/home/sc50837.
 
-This initial Skill provides storage-aware module initialization guidance, read-only BSCC discovery, a Windows line-ending normalizer, a project configuration example, and a minimal Slurm smoke template. It does not yet claim any application module, partition policy, quota, or production resource setting as runtime-validated. Extend the software catalogue and application-specific templates only from live evidence recorded in the repository.
+The amd_* partition facts are user-observed snapshots and must be rechecked. Account/QoS, effective filesystem quota, application modules/builds, MPI launch patterns, and production resources remain subject to live discovery. This repository update does not submit a Slurm job or claim scientific-software validation.
