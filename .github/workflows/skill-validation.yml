@@ -1,0 +1,65 @@
+name: BeiLong Skill validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-and-shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run local helper unit tests
+        run: python -m unittest discover -s tests/unit -v
+      - name: Check Python syntax
+        run: |
+          python -m py_compile \
+            .agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_job_record.py \
+            .agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_resource_advisor.py
+      - name: Check Bash and Slurm syntax
+        run: |
+          bash -n .agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_probe.sh
+          bash -n .agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_job_diagnose.sh
+          bash -n .agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_log_tail.sh
+          bash -n .agents/skills/bscc-a-hpc-workflow/templates/slurm/bscc-a-smoke.slurm
+      - name: Validate JSON and shell-independent contract
+        run: |
+          python -m json.tool .agents/skills/bscc-a-hpc-workflow/templates/project-config/hpc-project.example.json > /dev/null
+          python -m unittest tests.unit.test_bscc_a_skill_contract -v
+
+  windows-powershell:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse installer and line-ending normalizer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $files = @(
+            "install.ps1",
+            ".agents/skills/bscc-a-hpc-workflow/scripts/normalize_slurm.ps1"
+          )
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $file).Path,
+              [ref]$tokens,
+              [ref]$errors
+            ) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | Format-List | Out-String | Write-Error
+            }
+            Write-Host "PASS PowerShell parse: $file"
+          }
+          $json = Get-Content ".agents/skills/bscc-a-hpc-workflow/templates/project-config/hpc-project.example.json" -Raw
+          $null = $json | ConvertFrom-Json
+          Write-Host "PASS project config JSON parse"
