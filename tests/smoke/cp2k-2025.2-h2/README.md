@@ -59,7 +59,7 @@ All conditions must be true:
 - `sacct -X -j JOBID` reports `COMPLETED` and `ExitCode=0:0`.
 - `cp2k_h2.out` contains `ENERGY| Total FORCE_EVAL`.
 - `cp2k_h2.out` contains `PROGRAM ENDED AT`.
-- The batch stdout contains `BSCC_A_CPK2_H2_SMOKE_OK`.
+- The batch stdout contains `BSCC_A_CP2K_H2_SMOKE_OK`.
 
 A queued/running job, an accepted `sbatch` response, a successful `cp2k.psmp --version`, or a log containing only an energy line is not a PASS. Record Job ID, input/script SHA-256, elapsed time, node, module list, scheduler state, exit code and output marker.
 
