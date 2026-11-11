@@ -68,7 +68,7 @@ class JobRecordTests(unittest.TestCase):
             ]
             with patch.object(record, "ssh_sacct", side_effect=responses):
                 record.sync_record(SimpleNamespace(
-                    project_root=temp, job_id="777", connection_alias="bscc-a", ssh_config="C:/Users/test/.ssh/config_bscc_a"
+                    project_root=temp, job_id="777", connection_alias="bscc-a", ssh_config="C:/Users/test/.ssh/config_bscc_a", ssh_executable="C:/Windows/System32/OpenSSH/ssh.exe"
                 ))
             saved = record.load(target)
             self.assertEqual(saved["slurm"]["state"], "COMPLETED")
@@ -120,8 +120,9 @@ class JobRecordTests(unittest.TestCase):
         config = "C:/Users/test/.ssh/config_bscc_a"
         completed = SimpleNamespace(returncode=0, stdout="777|COMPLETED|00:00:10|0:0|ln25|\n", stderr="")
         with patch.object(record.subprocess, "run", return_value=completed) as run:
-            record.ssh_sacct("bscc-a", "777", True, config)
+            record.ssh_sacct("bscc-a", "777", True, config, "C:/Windows/System32/OpenSSH/ssh.exe")
         command = run.call_args.args[0]
+        self.assertEqual(command[0], "C:/Windows/System32/OpenSSH/ssh.exe")
         self.assertIn("-F", command)
         self.assertEqual(command[command.index("-F") + 1], str(Path(config).expanduser()))
         self.assertIn("bscc-a", command)
