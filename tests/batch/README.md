@@ -47,7 +47,15 @@ The script does not invent an account or QoS directive; the live user associatio
 
 ## Sync and submit from Windows PowerShell
 
-Set $Repo to the local clone of Tuzhidingdong/BeiLong_HPC, then use the dedicated SSH config:
+Set $Repo to the local clone of Tuzhidingdong/BeiLong_HPC. First synchronize the local checkout (inspect local changes before pulling):
+
+~~~powershell
+Set-Location $Repo
+git status --short
+git pull --ff-only origin main
+~~~
+
+Then use the dedicated SSH config:
 
 ~~~powershell
 $ErrorActionPreference = "Stop"
