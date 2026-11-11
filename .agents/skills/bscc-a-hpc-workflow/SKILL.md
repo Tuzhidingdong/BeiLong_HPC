@@ -1,160 +1,201 @@
 ---
 name: bscc-a-hpc-workflow
-description: Operate Beijing Super Cloud Computing Center (BSCC) A partition from a local Windows/PowerShell project using verified SSH, storage-aware Environment Modules initialization, Slurm job submission and monitoring, bounded log inspection, checksum-verified SCP transfers, and selective result retrieval. Use when the user asks to connect to BSCC-A, inspect the cluster, prepare or submit calculations, monitor jobs, inspect software modules, or retrieve results.
+description: Operate BSCC-A from the active local Windows scientific project using the verified dedicated OpenSSH configuration, storage-aware Environment Modules, Slurm, checksum-verified selective SCP, job records, bounded diagnosis, and selective result retrieval. Use for BSCC-A connection, cluster discovery, software inspection, calculation preparation/submission, job monitoring, and result retrieval.
 ---
 
 # BSCC-A HPC Remote Workflow
 
 ## Mission and operating model
 
-Keep the authoritative project workspace on the local Windows machine. Use BSCC-A as a remote compute environment, not as the primary development workspace.
+The active local Windows project is authoritative. BSCC-A is a remote compute target, not a remote desktop, mounted drive, or replacement development workspace.
 
-- **Local Windows workspace:** input preparation, scripts, Python analysis (ASE, pymatgen, NumPy, SciPy, pandas, Matplotlib), visualization (Multiwfn/VESTA), and manuscript work.
-- **Remote BSCC-A:** application execution, Slurm jobs, checkpoints, large trajectories, and outputs that do not need local analysis.
-- **Transport:** OpenSSH for commands/status; SCP for explicitly selected files. Use rsync only after confirming it exists on both endpoints.
-- Do not mount remote storage as a Windows drive, and do not move the development workspace to a login node.
+- Local Windows workspace: inspect and prepare scientific inputs, scripts, Python analysis, visualization, and manuscript work.
+- Remote BSCC-A: execute approved calculations through Slurm; retain large trajectories, restart files, checkpoints, and bulky outputs on the cluster by default.
+- Transport: Windows OpenSSH for commands/status and SCP for explicitly selected files. Use rsync only after confirming it exists at both ends.
+- Resolve the active project root from the current Antigravity workspace. Never hard-code this repository path or a previous project's path as the active project.
+- Do not move the development workspace to a login node or mount the remote filesystem as a Windows drive.
 
-Read the relevant reference before acting:
-- Connection identity, host-key fingerprint, and supplied endpoint: [bscc-a-profile.md](references/bscc-a-profile.md)
-- Slurm discovery, job submission, storage and retrieval: [slurm-and-storage.md](references/slurm-and-storage.md)
-- Environment Modules and software discovery: [software-environment.md](references/software-environment.md)
+Read the reference relevant to the task:
+- Verified endpoint, identity, host key, dedicated SSH config, and agent: [references/bscc-a-profile.md](references/bscc-a-profile.md)
+- Slurm partitions, account discovery, storage, submission, monitoring, and transfer: [references/slurm-and-storage.md](references/slurm-and-storage.md)
+- Modules initialization and software validation: [references/software-environment.md](references/software-environment.md)
+- Local job ledger, evidence-based resource advice, and failure triage: [references/advanced-operations.md](references/advanced-operations.md)
 
-## Known connection profile
+## Verified workstation connection
 
-The local OpenSSH alias is `beilong-bscc-a`. The user-supplied primary endpoint is `36.103.203.5:22`, username `sc50837`. The internal address `172.20.3.5` and login-node label `ln24%bscc-a` are recorded as supplied site details; do not assume the internal address is reachable directly from the workstation or that the label is the literal output of `hostname`.
+The verified local OpenSSH alias is **bscc-a**. Always invoke it with the dedicated config file:
 
-Before any remote operation, verify the host key and perform a small identity check if the current connection state is uncertain:
+- SSH config: %USERPROFILE%\.ssh\config_bscc_a
+- Host: ssh.cn-hongkong-1.paracloud.com
+- Port: 22
+- SSH login name: sc50837@BSCC-A
+- Dedicated known-hosts file: %USERPROFILE%\.ssh\known_hosts_paracloud_hk
+- Verified server RSA host-key fingerprint: SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0
+- Local Ed25519 public-key fingerprint: SHA256:4K7mFKtsjD0fNO3pfMUW4mr9KdBzydESphwSTBHAnzI
 
-```powershell
-ssh beilong-bscc-a "hostname; hostname -f; whoami; pwd"
-```
+The current login node is assigned dynamically by the gateway. Observed examples include ln23, ln24, and ln25. Never hard-code a login-node hostname or internal address.
 
-The expected login username is `sc50837`. Compare the observed host identity with the profile; if it does not match, stop and investigate rather than continuing against an unknown host. Do not repeatedly retry failed passwords or change server authentication settings.
+### Mandatory Windows connection invocation
 
-Never read, print, copy, upload, or commit private SSH keys. Never store passwords, access tokens, or private keys in project configuration files or this repository.
+Use the Windows OpenSSH executable and the dedicated config. Do not rely on the default global SSH config: it contains unrelated host rules used by other services and must remain untouched.
+
+~~~powershell
+$SshExe = "$env:WINDIR\System32\OpenSSH\ssh.exe"
+$ScpExe = "$env:WINDIR\System32\OpenSSH\scp.exe"
+$SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
+
+& $SshExe -F $SshConfig bscc-a "whoami; hostname -f; pwd -P"
+~~~
+
+Expected login identity is sc50837. The actual login-node name can change between connections.
+
+For SCP, pass the same config explicitly:
+
+~~~powershell
+& $ScpExe -F $SshConfig "$LocalFile" "bscc-a:$RemoteDirectory/"
+~~~
+
+The Windows ssh-agent is configured to start automatically. The BSCC-A key is loaded into the agent after the user unlocks it locally. For a non-interactive helper, use BatchMode=yes and fail clearly when the agent does not have the key; never request, read, log, or transmit the passphrase. After a Windows restart the key may need to be added again with ssh-add. Never store private-key material or passphrases in this repository.
+
+Never use SSH/SCP without -F config_bscc_a in automated operations, because that can load unrelated global SSH rules. Never bypass host-key checking, substitute the backup gateway, or silently change the endpoint. The dedicated local config, private key, known-hosts file, and ssh-agent state are workstation configuration and must not be committed.
 
 ## Task routing
 
 ### Read-only inspection
 
-For requests to inspect connectivity, identity, queue, job state, storage, software modules, or logs, run the minimum targeted read-only command and report only relevant output. Do not run a broad diagnostic script when a single command answers the question.
+For a connectivity, identity, queue, job-state, storage, module, or log question, issue the smallest targeted read-only command that answers it. Do not run the full discovery probe repeatedly.
 
 Examples:
 
-```powershell
-ssh beilong-bscc-a "squeue -u sc50837"
-ssh beilong-bscc-a "sinfo -o '%P %a %l %D %C'"
-ssh beilong-bscc-a 'lfs quota -uh "$USER" "$PWD"'
-ssh beilong-bscc-a "tail -n 60 '/absolute/path/to/job.log'"
-```
+~~~powershell
+$SshExe = "$env:WINDIR\System32\OpenSSH\ssh.exe"
+$SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
 
-Bound log output. Prefer `tail`, `grep`, and targeted `sed` ranges. Never print or download multi-gigabyte application output or trajectory files just to inspect progress.
+& $SshExe -F $SshConfig bscc-a "squeue -u sc50837"
+& $SshExe -F $SshConfig bscc-a "sinfo -o '%P %a %l %D %C'"
+& $SshExe -F $SshConfig bscc-a 'lfs quota -uh "$USER" "$PWD"'
+& $SshExe -F $SshConfig bscc-a "tail -n 60 '/absolute/path/to/job.log'"
+~~~
 
-### Storage-aware module initialization
+Bound output. Prefer squeue, sacct, scontrol show job, tail, grep, and targeted sed ranges. Never print or download multi-gigabyte output or trajectory files merely to inspect progress.
 
-The module initialization script depends on the storage mount containing the actual project working directory. Resolve the real path with `pwd -P`, then use exactly one matching script:
+Run the bundled read-only probe only for initial discovery or when the site environment may have changed:
 
-- `/public1/...` → `source /public1/soft/modules/module.sh`
-- `/public3/...` → `source /public3/soft/modules/module.sh`
-- `/public4/...` → `source /public4/soft/modules/module.sh`
+~~~powershell
+$Probe = (Resolve-Path ".\.agents\skills\bscc-a-hpc-workflow\scripts\bscc_a_probe.sh").Path
+$Command = 'bash -s < "' + $Probe + '"'
+cmd.exe /d /c ('"' + $SshExe + '" -F "' + $SshConfig + '" bscc-a "' + $Command + '"')
+~~~
 
-Do not select the module script based on a remembered default, login-node home, or an unrelated directory. Initialize Modules again inside every non-interactive SSH command and every Slurm batch script; do not assume an interactive login environment is inherited by batch jobs.
+If a shell/redirection invocation is inconvenient, use the individual read-only commands in the references rather than broad diagnostics.
 
-The user supplied `mpi/oneAPI/2022.1` as an initial module example. Treat it as **unverified** until the live cluster confirms it with `module avail` / `module show`, and confirm that it is the correct compiler/MPI stack for the target application. Do not load it automatically for every calculation. Never stack unrelated MPI/compiler implementations without evidence.
+### Storage-aware Modules initialization
+
+Resolve the actual remote calculation directory with pwd -P. For the verified home/project mount under /public1, initialize Modules with:
+
+~~~bash
+source /public1/soft/modules/module.sh
+~~~
+
+The script also contains conditional handling for /public3 and /public4 because those mounts were previously supplied as possible site locations. Do not choose one from memory: derive it from the actual working directory and confirm the file exists. Do not initialize Modules from the login home when the job runs in a project on another mount. Initialize Modules again inside every non-interactive SSH command and every Slurm batch script.
+
+The previously mentioned mpi/oneAPI/2022.1 is only a candidate. Do not load it automatically for every calculation or assume it is the right compiler/MPI stack. Inspect the target application's module, executable, runtime dependencies, and launch convention first.
 
 ### Preparing and uploading local inputs
 
-When the user explicitly asks to upload or submit a named calculation:
+When the user requests a named calculation:
 
-1. Resolve the local project root and exact primary application input. Inventory the files referenced by the input (for example, CP2K include files, basis/potential files, coordinate/topology files, or scripts). Do not upload unrelated files, hidden folders, checkpoints, or the whole project by default.
-2. Read the project configuration, if present, and resolve the intended remote project directory. If no remote root has been agreed, inspect the available filesystems and ask once for the intended storage root; do not invent a remote path.
-3. Check remote destination existence, quota, and available space. Create only the specifically requested project/job directory. Never overwrite remote data silently.
-4. Use SCP for the explicit file list. Quote paths, reject newline-containing paths, and avoid constructing shell commands from untrusted filenames. Prefer simple remote paths without spaces.
-5. For Linux-executed files (`.sh`, `.bash`, `.slurm`, `.sbatch`), stage a copy locally and normalize it to UTF-8 without BOM and LF-only before transfer. Never rewrite the user's original file merely to meet Linux line-ending requirements.
-6. Verify each transferred file using SHA-256 on both ends. Use `Get-FileHash -Algorithm SHA256` locally and `sha256sum` remotely.
-7. Keep original local inputs unchanged.
+1. Resolve the active local project root and exact primary application input. Inventory only the files referenced by the input (for example CP2K include/basis/potential files, coordinate/topology files, or scripts).
+2. Read the project's hpc-project.json when present. Use its remote project root only when the user has set or approved it. If no remote root has been agreed, inspect the mounted filesystems and ask for the intended project location; do not invent one.
+3. Check the target directory, filesystem quota, and available space. Create only the specifically requested project/job directory. Never overwrite remote data silently.
+4. Upload an explicit file list with SCP. Do not recursively upload the whole project, hidden folders, unrelated files, prior outputs, checkpoints, or local environments by default.
+5. For Linux-executed files (.sh, .bash, .slurm, .sbatch), normalize a local staging copy to UTF-8 without BOM and LF-only. Never alter the user's original file just to change line endings.
+6. Verify each transferred file with SHA-256 on both ends: Get-FileHash -Algorithm SHA256 locally and sha256sum remotely.
+7. Keep local originals unchanged and record the exact input/script hashes for each submitted calculation.
 
-If `sbatch` reports DOS/CRLF line endings, stop before retrying: normalize the staged local script, re-upload it, recalculate and compare hashes, then submit once. Do not repeatedly submit while troubleshooting line endings.
+If sbatch reports DOS/CRLF line endings, stop before retrying. Normalize the staging copy, re-upload, recalculate and compare hashes, then submit once. Do not repeatedly submit while troubleshooting line endings.
 
 ### Slurm submission
 
-All substantial calculations must run through Slurm. Never run CP2K, DFT/MD, LAMMPS, ORCA, or another production workload directly on the login node.
+All substantial calculations must run through Slurm. Never run CP2K, DFT/MD, LAMMPS, ORCA, or another production workload directly on a login node.
 
-Before submission:
-- Query the live partitions, account association, QoS, time limits, node resources, and availability. Do not assume a partition name, account name, QoS, or default resource policy.
-- Confirm that the user's account is allowed on the selected partition.
-- Check the actual working directory and source the matching `/publicN/soft/modules/module.sh`.
-- Inspect the requested application module, executable path, compiler/MPI dependency stack, and any license/access requirement.
-- Match nodes, tasks, CPUs per task, memory, GPU resources, and wall time to the input and the user's request. Do not silently request node maxima or copy resource values from another cluster.
-- Generate the batch script in the calculation directory and inspect the complete script before submission.
-- Use a unique job directory; preserve existing data.
+Before preparing a production job:
+- Query live partitions, account associations, QoS, time limits, resource limits, and availability. User-observed partition names are not proof of current availability or account permission.
+- Confirm the user's account is allowed on the selected partition. Do not copy UCAS account, partition, or QoS values.
+- Confirm the remote working directory and its matching module initialization script.
+- Inspect the exact application module and executable, compiler/MPI dependency stack, license/access requirements, and launch syntax.
+- Match nodes, tasks, CPUs per task, memory, wall time, and accelerators to the input and user request. Do not silently request node maxima.
+- Generate the batch script in a unique calculation directory and inspect the complete script before submission.
+- Preserve all existing data.
 
-A direct user instruction to submit a specified calculation authorizes submission once the exact inputs, working directory, module, and resource request are determined. If a choice materially affects queue time, resource consumption, or feasibility and cannot be safely inferred, provide a concise preview and ask one focused question. Do not ask for repeated confirmation for routine status checks.
+The user explicitly asking to submit a specified calculation authorizes submission once the exact inputs, destination, module, and resource request are determined. If a material resource choice cannot safely be inferred, show a concise preview and ask one focused question. Do not ask for repeated confirmation for routine read-only checks.
 
-Submit with the verified alias:
+Submit through the dedicated alias:
 
-```powershell
-ssh beilong-bscc-a "cd '/absolute/remote/job/directory' && sbatch job.slurm"
-```
+~~~powershell
+& $SshExe -F $SshConfig bscc-a "cd '/absolute/remote/job/directory' && sbatch job.slurm"
+~~~
 
-Capture and report the returned Job ID. Do not claim that a job was submitted until `sbatch` returns a Job ID.
+Capture the returned Job ID. Do not claim that a job was submitted until sbatch returns a Job ID.
 
-### Monitoring and diagnosis
+### Monitoring and scientific success
 
-Use Slurm as the source of truth:
+Use Slurm as the scheduler source of truth:
 
-- Live queue: `squeue -j JOB_ID`
-- User queue: `squeue -u sc50837`
-- Detailed live job: `scontrol show job JOB_ID`
-- Allocation state and exit code: `sacct -X -j JOB_ID --format=JobIDRaw,JobName,Partition,State,Elapsed,AllocCPUS,ReqMem,ExitCode`
-- Step-level utilization: `sacct -j JOB_ID --format=JobIDRaw,State,Elapsed,AllocCPUS,NTasks,MaxRSS,MaxRSSNode,MaxRSSTask,ExitCode,NodeList`
-- Bounded scheduler logs: `tail -n 80 slurm-JOB_ID.out` and the corresponding stderr file, if configured.
+~~~bash
+squeue -j JOB_ID
+scontrol show job JOB_ID
+sacct -X -j JOB_ID --format=JobIDRaw,JobName,Partition,State,Elapsed,AllocCPUS,ReqMem,ExitCode
+sacct -j JOB_ID --format=JobIDRaw,State,Elapsed,AllocCPUS,NTasks,MaxRSS,MaxRSSNode,MaxRSSTask,ExitCode,NodeList
+~~~
 
-A job disappearing from `squeue` does not prove success. Check `sacct` and the application log. Distinguish PENDING, RUNNING, COMPLETED, FAILED, TIMEOUT, OUT_OF_MEMORY, CANCELLED, NODE_FAIL, and other states as reported by the live scheduler. Separate scheduler failure from application-level input, convergence, or runtime errors.
+A job disappearing from squeue is not proof of success. Check sacct and the application log. Distinguish PENDING, RUNNING, COMPLETED, FAILED, TIMEOUT, OUT_OF_MEMORY, CANCELLED, NODE_FAIL, PREEMPTED, and other states as returned by the scheduler.
 
-For scientific applications, require both successful scheduler completion/exit code and an application-specific normal-termination marker plus expected output artifacts. Scheduler success alone does not establish scientific correctness or convergence.
-
-Do not use early-closing pipelines such as `application --version | head -n 4` under `set -o pipefail`: the upstream process may receive SIGPIPE and produce a misleading failure. Redirect verbose output to a temporary file before inspecting a bounded range, or use a reader that consumes the complete stream.
+For a scientific application, require both scheduler completion with exit code 0:0 and an application-specific normal-termination marker plus expected output artifacts. Scheduler success alone does not establish convergence or scientific correctness.
 
 ### Result retrieval
 
-**Default local destination: the directory containing the primary local application input. Do not create a separate results/output/download directory.**
+Default local destination is the directory containing the primary local application input. Do not create a separate local results/output/download directory by default.
 
-1. Resolve the primary local input file used by the remote calculation (for example, the local CP2K `.inp`). Retrieve selected result files directly into that file's parent directory.
-2. If there are multiple inputs in different directories, use the directory of the main input passed to the application, not an auxiliary include/coordinate file.
-3. If the original local input path is unavailable, consult a saved job record. If it still cannot be resolved, ask for the intended destination rather than creating a folder by guess.
-4. Keep large trajectories, restart data, and checkpoints on BSCC storage unless the user explicitly requests them.
-5. Before downloading, report the selected files and approximate sizes when available.
-6. Use SCP for an explicit file list, then verify SHA-256 locally.
-7. Never overwrite an existing local file silently. If the same basename exists, compare hashes: skip if identical; if different, preserve the existing file and save the remote copy under a collision-safe name in the same input directory (for example, `H2O.123456.out`).
+1. Resolve the primary local input used by the remote run and retrieve selected results into that input's parent directory.
+2. If there are several inputs, use the parent of the main input passed to the application, not an auxiliary include/coordinate file.
+3. If the original local input path is unavailable, consult the job record. If still unknown, ask for the destination instead of inventing a folder.
+4. Keep large trajectories, restart files, and checkpoints on BSCC storage unless explicitly requested.
+5. Report selected files and approximate sizes before retrieval when available.
+6. Use SCP for an explicit file list and verify SHA-256 locally.
+7. Never overwrite an existing local file silently. If the same basename exists, compare hashes: skip an identical file; preserve a differing file and save the retrieved copy under a collision-safe Job-ID suffix in the same input directory.
 8. Never recursively download a full calculation directory by default.
 
 ## Windows-to-Linux line endings
 
 Use a staging copy for Slurm and shell files, then run:
 
-```powershell
-.\\.agents\\skills\\bscc-a-hpc-workflow\\scripts\\normalize_slurm.ps1 -Path ".\\.hpc-staging\\job.slurm"
-```
+~~~powershell
+.\.agents\skills\bscc-a-hpc-workflow\scripts\normalize_slurm.ps1 -Path ".\.hpc-staging\job.slurm"
+~~~
 
-This helper writes UTF-8 without BOM and LF-only line endings. Recalculate SHA-256 after normalization; do not compare a pre-normalization hash with the uploaded file's hash.
+The helper writes UTF-8 without BOM and LF-only line endings. Recalculate SHA-256 after normalization; do not compare a pre-normalization hash with the uploaded file's hash.
 
 ## Project configuration
 
-Create a local `hpc-project.json` from [hpc-project.example.json](templates/project-config/hpc-project.example.json). The example contains only the supplied connection identity and safe transfer defaults. Populate the remote project root, Slurm account/partition/QoS, and software module choices only after live discovery. Keep workstation-specific and sensitive settings out of Git.
+Create a local hpc-project.json from [templates/project-config/hpc-project.example.json](templates/project-config/hpc-project.example.json). Set the remote project root and discovered Slurm choices only after agreeing and verifying them. Keep workstation-specific credentials and private paths out of Git.
 
 ## Safety boundaries
 
 - Read-only status queries and bounded log inspection are autonomous.
 - Upload only user-selected inputs. Do not overwrite remote inputs or results without explicit permission.
-- Do not delete remote files, clean project directories, cancel jobs, or alter permissions outside the user's requested setup without explicit permission.
-- Do not change SSH server settings, `authorized_keys`, or account configuration as part of normal job operations.
-- Do not execute commands copied from public example directories without auditing them; examples may contain obsolete partitions, module names, or other users' accounts.
+- Do not delete remote files, clean project directories, cancel jobs, or alter permissions outside the requested setup without explicit permission.
+- Do not change SSH config, ssh-agent, authorized_keys, account configuration, or server authentication as part of normal calculation work.
+- Never modify the workstation's default ~/.ssh/config or other service identities. Use the dedicated config_bscc_a file with -F.
+- Do not run substantial calculations or unrestricted compilation on login nodes. Login-node compilation is limited to at most two processes; actual calculations must use Slurm.
+- Do not assume compute nodes have internet access. Stage required software/data through an approved route before job execution.
 - Do not install software globally or modify administrator-owned directories.
-- Do not assume a storage quota is unlimited. Use the live quota command for the actual storage mount.
-- Do not infer GPU support from a partition name or visible GPU device. Verify the target application's build and runtime on an allocated compute node.
-- Never expose private keys, passwords, tokens, or unrelated users' data.
+- Do not assume nominal quota or filesystem-wide free space is the user's effective personal quota; query the actual target mount.
+- Do not infer GPU support from a partition or device listing. Require application build and runtime evidence on an allocated compute node.
+- Never expose private keys, passphrases, access tokens, or unrelated users' data.
 
-## Current implementation limits
+## Current validation boundary
 
-This initial Skill provides storage-aware module initialization guidance, read-only BSCC discovery, a Windows line-ending normalizer, a project configuration example, and a minimal Slurm smoke template. It does not yet claim any application module, partition policy, quota, or production resource setting as runtime-validated. Extend the software catalogue and application-specific templates only from live evidence recorded in the repository.
+SSH public-key login through the dedicated alias has been confirmed by the project owner. The host-key fingerprint and local public-key fingerprint are recorded in the connection profile. This confirms workstation connectivity and authentication only.
+
+The live Slurm account/QoS association, current partition ACL/limits, quota on the selected project filesystem, software modules, application builds, SCP round-trip, and Slurm smoke submission still require their own evidence. Do not describe them as validated until the corresponding checks pass and are recorded.
