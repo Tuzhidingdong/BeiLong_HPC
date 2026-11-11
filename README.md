@@ -16,6 +16,9 @@ BeiLong_HPC/
 ├── tests/
 │   ├── smoke/
 │   │   └── cp2k-2025.2-h2/
+│   ├── batch/
+│   │   ├── README.md
+│   │   └── run-batch-smoke.slurm
 │   └── unit/
 ├── .gitattributes
 ├── .gitignore
@@ -60,6 +63,10 @@ $SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
 
 The gateway assigns login nodes dynamically. Never hard-code ln23/ln24/ln25 or an internal login-node address. The dedicated config keeps this connection isolated from other SSH services such as UCAS.
 
+## Mandatory remote workspace boundary
+
+All BSCC-A files managed by this project must remain under `/public1/home/sc50837/wcl`. This includes staged inputs, scratch, logs, results, temporary files, and metadata. Do not place project files directly under `/public1/home/sc50837` or outside `wcl`.
+
 ## Live environment evidence (2026-11-11)
 
 - Slurm: 23.11.8.
@@ -70,7 +77,7 @@ The gateway assigns login nodes dynamically. Never hard-code ln23/ln24/ln25 or a
 - CP2K modules 2025.2, 2025.1 and 9.1 all load successfully; their `cp2k.psmp --version` commands return exit code 0, and `ldd` reports no missing shared libraries.
 - CP2K 2025.2 is the first single-node smoke-test candidate: GCC 12.2.0, Open MPI 4.1.5, PLUMED2 compile flag.
 
-This is not yet a Slurm application PASS. The first real test is a tiny H2 single-point energy run under `amd_test`; its prepared input and batch script are in `tests/smoke/cp2k-2025.2-h2/`. The exact files, upload destination, current capacity, and resource request must be checked before submission.
+This is not yet a Slurm application PASS. A one-submission software smoke matrix is now prepared in `tests/batch/`. It follows the owner's previously successful `amd_256`, one-node, 64-task launch pattern and tests CP2K 2025.1/2025.2, ORCA, LAMMPS, GROMACS, Quantum ESPRESSO runtime, DeePMD import, PLUMED CLI, and Gaussian 16 when available. It creates all run data below `wcl/.hpc/validation/`. The test has not yet been submitted.
 
 ## Workflow and safety defaults
 
