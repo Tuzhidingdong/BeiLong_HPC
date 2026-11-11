@@ -262,6 +262,8 @@ test_cp2k_2025_1() {
     init_modules || return 1
     module load cp2k/2025.1-gcc-openmpi-openblas-plumed || return 1
     command -v cp2k.popt >/dev/null 2>&1 || return 1
+    module list 2>&1
+    cp2k.popt --version > cp2k-version.txt 2>&1 || return 1
     CP2K_DATA_DIR=$(printenv CP2K_DATA_DIR 2>/dev/null || true)
     [ -n "$CP2K_DATA_DIR" ] || return 1
     [ -r "$CP2K_DATA_DIR/BASIS_MOLOPT" ] || return 1
@@ -272,13 +274,15 @@ test_cp2k_2025_1() {
     mpirun -np 4 cp2k.popt -i "$INPUT_DIR/cp2k-h2.inp" > cp2k.out 2>&1 || return 1
     grep -q "PROGRAM ENDED AT" cp2k.out || return 1
     grep -q "ENERGY| Total FORCE_EVAL" cp2k.out || return 1
-    cp2k.popt --version 2>&1 | grep -q "CP2K version 2025.1" || return 1
+    grep -q "CP2K version 2025.1" cp2k-version.txt || return 1
 }
 
 test_cp2k_2025_2() {
     init_modules || return 1
     module load cp2k/cp2k-2025.2-plumed || return 1
     command -v cp2k.psmp >/dev/null 2>&1 || return 1
+    module list 2>&1
+    cp2k.psmp --version > cp2k-version.txt 2>&1 || return 1
     CP2K_DATA_DIR=$(printenv CP2K_DATA_DIR 2>/dev/null || true)
     [ -n "$CP2K_DATA_DIR" ] || return 1
     [ -r "$CP2K_DATA_DIR/BASIS_MOLOPT" ] || return 1
@@ -288,13 +292,14 @@ test_cp2k_2025_2() {
     mpirun -np 4 cp2k.psmp -i "$INPUT_DIR/cp2k-h2.inp" > cp2k.out 2>&1 || return 1
     grep -q "PROGRAM ENDED AT" cp2k.out || return 1
     grep -q "ENERGY| Total FORCE_EVAL" cp2k.out || return 1
-    cp2k.psmp --version 2>&1 | grep -q "CP2K version 2025.2" || return 1
+    grep -q "CP2K version 2025.2" cp2k-version.txt || return 1
 }
 
 test_orca() {
     init_modules || return 1
     module show orca/5.0.1 >/dev/null 2>&1 || return 77
     module load orca/5.0.1 || return 1
+    module list 2>&1
     ORCA_BIN=$(command -v orca 2>/dev/null || true)
     [ -n "$ORCA_BIN" ] || return 1
     mkdir -p "$RESULT_DIR/orca"
@@ -315,6 +320,7 @@ test_lammps() {
     [ -n "$LMP_BIN" ] || LMP_BIN=$(command -v lmp_mpi_openmpi 2>/dev/null || true)
     [ -n "$LMP_BIN" ] || LMP_BIN=$(command -v lmp_intel_cpu_intelmpi 2>/dev/null || true)
     [ -n "$LMP_BIN" ] || return 1
+    module list 2>&1
     echo "Selected module: $SELECTED_MODULE"
     echo "Executable: $LMP_BIN"
     mkdir -p "$RESULT_DIR/lammps"
@@ -332,6 +338,7 @@ test_gromacs() {
     GMX_BIN=$(command -v gmx 2>/dev/null || true)
     [ -n "$GMX_BIN" ] || GMX_BIN=$(command -v gmx_mpi 2>/dev/null || true)
     [ -n "$GMX_BIN" ] || return 1
+    module list 2>&1
     echo "Selected module: $SELECTED_MODULE"
     echo "Executable: $GMX_BIN"
     mkdir -p "$RESULT_DIR/gromacs"
@@ -350,6 +357,7 @@ test_qe() {
     [ "$status" -eq 0 ] || return "$status"
     QE_BIN=$(command -v pw.x 2>/dev/null || true)
     [ -n "$QE_BIN" ] || return 1
+    module list 2>&1
     echo "Selected module: $SELECTED_MODULE"
     echo "Executable: $QE_BIN"
     mkdir -p "$RESULT_DIR/qe"
@@ -367,6 +375,7 @@ test_deepmd() {
     init_modules || return 1
     module show deepmd-kit/r0.11-fenggl >/dev/null 2>&1 || return 77
     module load deepmd-kit/r0.11-fenggl || return 1
+    module list 2>&1
     mkdir -p "$RESULT_DIR/deepmd"
     cd "$RESULT_DIR/deepmd" || return 1
     PYTHON_BIN=$(command -v python 2>/dev/null || true)
@@ -385,6 +394,7 @@ test_plumed() {
     init_modules || return 1
     module show plumed/2.5.4-intel17-cjj >/dev/null 2>&1 || return 77
     module load plumed/2.5.4-intel17-cjj || return 1
+    module list 2>&1
     PLUMED_BIN=$(command -v plumed 2>/dev/null || true)
     [ -n "$PLUMED_BIN" ] || return 1
     mkdir -p "$RESULT_DIR/plumed"
