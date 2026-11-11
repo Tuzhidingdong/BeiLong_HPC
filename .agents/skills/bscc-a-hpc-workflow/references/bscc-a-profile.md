@@ -88,7 +88,7 @@ Expected username: `sc50837`. Record the actual `hostname`, `hostname -f`, and d
 
 ## Storage facts
 
-The user's notes identify `/public1`, `/public3`, and `/public4` as possible working storage prefixes. The selected `module.sh` is determined by the actual remote working directory. Storage quotas and the user's home path remain to be confirmed with live commands.
+The user's notes identify `/public1`, `/public3`, and `/public4` as possible working storage prefixes. The selected `module.sh` is determined by the actual remote working directory. The user also reported a default storage quota of **500 GB**; treat this as a supplied nominal value, not proof of the current quota on every filesystem or project directory. Confirm the effective quota and the user's home path with live commands.
 
 The supplied storage quota command is:
 
