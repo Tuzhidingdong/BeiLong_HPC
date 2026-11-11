@@ -83,8 +83,8 @@ Run the bundled read-only probe only for initial discovery or when the site envi
 
 ~~~powershell
 $Probe = (Resolve-Path ".\.agents\skills\bscc-a-hpc-workflow\scripts\bscc_a_probe.sh").Path
-$Command = 'bash -s < "' + $Probe + '"'
-cmd.exe /d /c ('"' + $SshExe + '" -F "' + $SshConfig + '" bscc-a "' + $Command + '"')
+$Command = 'type "' + $Probe + '" | "' + $SshExe + '" -F "' + $SshConfig + '" bscc-a bash -s'
+& $env:ComSpec /d /c $Command
 ~~~
 
 If a shell/redirection invocation is inconvenient, use the individual read-only commands in the references rather than broad diagnostics.
