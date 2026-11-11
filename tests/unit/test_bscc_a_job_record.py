@@ -118,7 +118,7 @@ class JobRecordTests(unittest.TestCase):
 
     def test_sacct_sync_uses_dedicated_ssh_config(self):
         config = "C:/Users/test/.ssh/config_bscc_a"
-        completed = SimpleNamespace(returncode=0, stdout="777|COMPLETED|00:00:10|0:0|ln25|\\n", stderr="")
+        completed = SimpleNamespace(returncode=0, stdout="777|COMPLETED|00:00:10|0:0|ln25|\n", stderr="")
         with patch.object(record.subprocess, "run", return_value=completed) as run:
             record.ssh_sacct("bscc-a", "777", True, config)
         command = run.call_args.args[0]
