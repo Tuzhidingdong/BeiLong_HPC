@@ -120,7 +120,7 @@ Do not use a verbose version banner through an early-closing pipeline under `set
 The CP2K 2025.2 module sets `CP2K_DATA_DIR`. Before running an input that refers to the standard data files, verify the exact files required by that input are readable, for example:
 
 ~~~bash
-printf 'CP2K_DATA_DIR=%s\\n' "${CP2K_DATA_DIR:-}"
+printf 'CP2K_DATA_DIR=%s\n' "${CP2K_DATA_DIR:-}"
 test -r "$CP2K_DATA_DIR/BASIS_MOLOPT"
 test -r "$CP2K_DATA_DIR/GTH_POTENTIALS"
 ~~~
