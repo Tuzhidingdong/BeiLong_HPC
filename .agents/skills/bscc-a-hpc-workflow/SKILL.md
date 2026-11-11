@@ -21,6 +21,10 @@ Read the reference relevant to the task:
 - Modules initialization and application validation levels: [references/software-environment.md](references/software-environment.md)
 - Local job ledger, evidence-based resource advice, and failure triage: [references/advanced-operations.md](references/advanced-operations.md)
 
+## Mandatory remote workspace boundary
+
+The only permitted BSCC-A workspace for this user is `/public1/home/sc50837/wcl`. This is a hard boundary, not a suggested default. Every file or directory created, uploaded, generated, executed, cached, logged, staged, or retrieved by this Skill must be below that path. This includes temporary inputs, application scratch, Slurm stdout/stderr, result files, Python caches, and Job records. Never create project files directly under `/public1/home/sc50837` or in sibling directories. Use `/public1/home/sc50837/wcl/.hpc/` for Skill-managed metadata and validation runs. Before any write, resolve the physical path and verify it remains under the allowed root; refuse path traversal and symlink escapes. Existing software installations outside `wcl` may be invoked read-only only when already installed and needed, but do not create or modify their files.
+
 ## Verified workstation connection
 
 The verified local OpenSSH alias is **bscc-a**. Always invoke it with the dedicated config file:
@@ -101,7 +105,7 @@ The script also contains conditional handling for /public3 and /public4 because 
 When the user requests a named calculation:
 
 1. Resolve the active local project root and exact primary application input. Inventory only the files referenced by the input.
-2. Read the project's hpc-project.json when present. Use its remote project root only when the user has set or approved it. If no remote root has been agreed, do not invent one.
+2. Read the project's hpc-project.json when present. The BSCC-A remote root remains fixed at `/public1/home/sc50837/wcl`; a project config may select only a subdirectory beneath that root and may never override or escape it.
 3. Check the target directory, filesystem quota, and available space. Create only the specifically requested project/job directory. Never overwrite remote data silently.
 4. Upload an explicit file list with SCP. Do not recursively upload the whole project, hidden folders, unrelated outputs, checkpoints, or local environments by default.
 5. For Linux-executed files, normalize a local staging copy to UTF-8 without BOM and LF-only. Never alter the user's original file just to change line endings.
@@ -154,6 +158,8 @@ Default local destination is the directory containing the primary local applicat
 - Never expose private keys, passphrases, access tokens, or unrelated users' data.
 
 ## Current validation boundary
+
+All BSCC-A project artifacts and test runs are constrained to `/public1/home/sc50837/wcl`. The one-submission software smoke matrix is stored in `tests/batch/`; it targets `amd_256`, one node, 64 tasks, and creates unique inputs/logs/results under `wcl/.hpc/validation/`. It is prepared but has not yet been run on the cluster.
 
 Confirmed by owner-supplied live output on 2026-11-11:
 - Dedicated Windows OpenSSH public-key authentication.
