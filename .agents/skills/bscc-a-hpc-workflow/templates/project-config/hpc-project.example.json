@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "connection_alias": "beilong-bscc-a",
+  "connection": {
+    "host": "36.103.203.5",
+    "port": 22,
+    "username": "sc50837",
+    "backup_gateway": "47.94.16.87",
+    "host_key_fingerprint_sha256": "SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0"
+  },
+  "cluster": {
+    "name": "Beijing Super Cloud Computing Center",
+    "partition_context": "BSCC-A",
+    "login_node_label_reported": "ln24%bscc-a",
+    "internal_login_ip_reported": "172.20.3.5"
+  },
+  "slurm": {
+    "account": null,
+    "default_partition": null,
+    "default_qos": null,
+    "require_live_discovery_before_submission": true
+  },
+  "storage": {
+    "remote_project_root": null,
+    "module_init_by_mount": {
+      "/public1": "/public1/soft/modules/module.sh",
+      "/public3": "/public3/soft/modules/module.sh",
+      "/public4": "/public4/soft/modules/module.sh"
+    },
+    "quota_check_command": "lfs quota -uh \"$USER\" \"$PWD\""
+  },
+  "project": {
+    "slug": "replace-with-project-slug",
+    "remote_directory": null,
+    "default_policy": "local-workspace-is-authoritative"
+  },
+  "transfer": {
+    "method": "scp",
+    "verify_sha256": true,
+    "recursive_upload_by_default": false,
+    "recursive_download_by_default": false,
+    "result_destination": "primary_input_parent",
+    "create_local_result_directory": false,
+    "on_local_filename_conflict": "skip_if_identical_else_jobid_suffix"
+  },
+  "software": {
+    "candidate_modules": [
+      "mpi/oneAPI/2022.1"
+    ],
+    "candidate_modules_are_not_validated": true,
+    "never_assume_gpu_support": true
+  }
+}
