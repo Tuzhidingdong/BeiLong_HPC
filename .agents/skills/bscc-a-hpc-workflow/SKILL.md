@@ -44,7 +44,7 @@ Examples:
 ```powershell
 ssh beilong-bscc-a "squeue -u sc50837"
 ssh beilong-bscc-a "sinfo -o '%P %a %l %D %C'"
-ssh beilong-bscc-a "lfs quota -uh \"\$USER\" \"\$PWD\""
+ssh beilong-bscc-a 'lfs quota -uh "$USER" "$PWD"'\$USER\" \"\$PWD\""
 ssh beilong-bscc-a "tail -n 60 '/absolute/path/to/job.log'"
 ```
 
