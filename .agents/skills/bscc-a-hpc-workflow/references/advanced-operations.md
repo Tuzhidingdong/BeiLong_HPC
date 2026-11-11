@@ -7,7 +7,7 @@ This layer adds an auditable local job ledger, read-only scheduler synchronizati
 After sbatch returns a real Job ID, create a local record from the active project root:
 
 ~~~powershell
-$Python = "D:\Software\Anacoda\python.exe"
+$Python = (Get-Command python -ErrorAction Stop).Source
 $Skill = ".agents\skills\bscc-a-hpc-workflow"
 & $Python "$Skill\scripts\bscc_a_job_record.py" create --project-root "." --job-id 123456 --software CP2K --module "EXACT_MODULE_FROM_LIVE_DISCOVERY" --purpose production --workload-class "cp2k-water-64-aimd" --primary-input "input\H2O-64.inp" --input "input\BASIS_MOLOPT" --script "input\job.slurm" --remote-dir "/public1/home/sc50837/projects/APPROVED_PROJECT/jobs/123456" --partition "amd_512" --nodes 1 --ntasks 8 --cpus-per-task 1 --mem 32G --time 02:00:00
 ~~~
@@ -29,7 +29,7 @@ Purpose defaults to smoke. Set production explicitly only for real scientific ca
 The sync helper makes read-only sacct queries over the dedicated BSCC alias and SSH config. It does not use the default SSH config and does not prompt interactively for a private-key passphrase.
 
 ~~~powershell
-& $Python "$Skill\scripts\bscc_a_job_record.py" sync --project-root "." --job-id 123456 --connection-alias "bscc-a" --ssh-config "$env:USERPROFILE\.ssh\config_bscc_a"
+& $Python "$Skill\scripts\bscc_a_job_record.py" sync --project-root "." --job-id 123456 --connection-alias "bscc-a" --ssh-config "$env:USERPROFILE\.ssh\config_bscc_a" --ssh-executable "$env:WINDIR\System32\OpenSSH\ssh.exe"
 ~~~
 
 If the accounting service has not indexed the Job ID yet, the helper reports that without inventing a state. Retry the read-only sync later. It records allocation state, elapsed time, node list, exit code, and the largest observed per-task MaxRSS. MaxRSS is not the total MPI-job memory.
