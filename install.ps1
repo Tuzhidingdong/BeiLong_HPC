@@ -10,6 +10,9 @@ param(
 $ErrorActionPreference = "Stop"
 
 $source = Join-Path $PSScriptRoot ".agents\skills\bscc-a-hpc-workflow"
+if (-not (Test-Path -LiteralPath $WorkspacePath -PathType Container)) {
+    throw "Workspace directory does not exist: $WorkspacePath"
+}
 $workspace = (Resolve-Path -LiteralPath $WorkspacePath).Path
 $destination = Join-Path $workspace ".agents\skills\bscc-a-hpc-workflow"
 
@@ -30,14 +33,11 @@ if ((Test-Path -LiteralPath $destination) -and -not $Force) {
     throw "Skill already exists at '$destination'. Re-run with -Force to update its files."
 }
 
-$parent = Split-Path -Parent $destination
-New-Item -ItemType Directory -Path $parent -Force | Out-Null
-
-if (Test-Path -LiteralPath $destination) {
-    Remove-Item -LiteralPath $destination -Recurse -Force
-}
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
-Copy-Item -Path (Join-Path $source "*") -Destination $destination -Recurse -Force
+# Do not delete the existing directory: preserve local job records and other
+# generated files that are not part of the tracked Skill source.
+Get-ChildItem -LiteralPath $source -Force |
+    Copy-Item -Destination $destination -Recurse -Force
 
 Write-Host "Installed bscc-a-hpc-workflow to:"
 Write-Host "  $destination"
