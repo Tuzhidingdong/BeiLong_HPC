@@ -7,44 +7,48 @@
 #SBATCH --output=slurm-%j.out
 #SBATCH --error=slurm-%j.err
 
-# Intentionally no --partition, --account, --qos, or --mem defaults:
-# fill these only after discovering the live BSCC-A policy and user association.
+# No account, partition, QoS, or memory default is embedded.
+# Supply only live-verified directives/options for the current account.
 
 set -euo pipefail
-
-WORKDIR="${SLURM_SUBMIT_DIR:?SLURM_SUBMIT_DIR is not set}"
+if [[ -z "$SLURM_SUBMIT_DIR" ]]; then
+    echo "ERROR: SLURM_SUBMIT_DIR is not set" >&2
+    exit 2
+fi
+WORKDIR="$SLURM_SUBMIT_DIR"
 cd "$WORKDIR"
 WORKDIR="$(pwd -P)"
 
 case "$WORKDIR" in
     /public1|/public1/*) MODULE_INIT=/public1/soft/modules/module.sh ;;
-    /public3|/public3/*) MODULE_INIT=/public3/soft/modules/module.sh ;;
-    /public4|/public4/*) MODULE_INIT=/public4/soft/modules/module.sh ;;
     *)
-        echo "ERROR: no supplied BSCC-A module path matches $WORKDIR" >&2
+        echo "ERROR: no verified BSCC-A module-init mapping for $WORKDIR" >&2
         exit 2
         ;;
 esac
-
 if [[ ! -r "$MODULE_INIT" ]]; then
     echo "ERROR: module initialization file is not readable: $MODULE_INIT" >&2
     exit 2
 fi
-
 # shellcheck disable=SC1090
 source "$MODULE_INIT"
 
 echo "BSCC_A_SMOKE_START"
-echo "Job ID: ${SLURM_JOB_ID:-unknown}"
-echo "Job name: ${SLURM_JOB_NAME:-unknown}"
+echo "Job ID: $SLURM_JOB_ID"
 echo "Submit directory: $WORKDIR"
 echo "Host: $(hostname)"
 echo "User: $(id -un)"
-echo "Tasks: ${SLURM_NTASKS:-unknown}"
-echo "CPUs per task: ${SLURM_CPUS_PER_TASK:-unknown}"
+echo "Tasks: $SLURM_NTASKS"
+echo "CPUs per task: $SLURM_CPUS_PER_TASK"
 echo "Module initialization: $MODULE_INIT"
 echo "--- module list ---"
 module list 2>&1 || true
+
+if [[ ! -r payload.txt ]]; then
+    echo "ERROR: payload.txt missing or unreadable" >&2
+    exit 3
+fi
+grep -Fxq "BSCC_A_SMOKE_PAYLOAD_V1" payload.txt
 echo "--- one task execution ---"
 srun -n 1 hostname
 echo "BSCC_A_SMOKE_OK"

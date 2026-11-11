@@ -1,0 +1,4 @@
+# Local operational records must remain in the active workspace only.
+.hpc/
+__pycache__/
+*.py[cod]
