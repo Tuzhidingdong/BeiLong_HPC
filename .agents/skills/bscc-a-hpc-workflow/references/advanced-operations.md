@@ -71,13 +71,20 @@ Never use smoke-test resource requests as production recommendations.
 
 ## 5. Bounded failure diagnosis
 
-Run the remote helper against one Job ID and explicitly named logs:
+The diagnostic helper is stored in the local Skill, so stage that one helper into the already-existing remote job directory before running it. Do not overwrite a remote file with the same name; use a unique diagnostic filename or stop if it already exists. Verify the helper hash after transfer.
 
-~~~bash
-.agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_job_diagnose.sh 123456 slurm-123456.out application.out
+~~~powershell
+$SshExe = "$env:WINDIR\System32\OpenSSH\ssh.exe"
+$ScpExe = "$env:WINDIR\System32\OpenSSH\scp.exe"
+$SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
+$Diag = ".agents\skills\bscc-a-hpc-workflow\scripts\bscc_a_job_diagnose.sh"
+Get-FileHash -Algorithm SHA256 $Diag
+& $ScpExe -F $SshConfig $Diag "bscc-a:/absolute/existing/job-directory/bscc_a_job_diagnose.sh"
+& $SshExe -F $SshConfig bscc-a "cd '/absolute/existing/job-directory' && sha256sum bscc_a_job_diagnose.sh"
+& $SshExe -F $SshConfig bscc-a "cd '/absolute/existing/job-directory' && bash bscc_a_job_diagnose.sh 123456 slurm-123456.out application.out"
 ~~~
 
-It reports allocation state separately from step-level utilization and scans bounded sections of only the named logs. It does not search directories, change files, cancel jobs, or resubmit work.
+It reports allocation state separately from step-level utilization and scans bounded sections of only the named logs. It does not search directories, change calculation files, cancel jobs, or resubmit work.
 
 Classify the responsible layer before changing anything:
 - Scheduler/resource: OUT_OF_MEMORY, TIMEOUT, NODE_FAIL, or preemption.
@@ -88,13 +95,13 @@ Classify the responsible layer before changing anything:
 
 Fix the smallest responsible layer and rerun only the failed work. Do not automatically increase resource requests or resubmit numerical failures without diagnosis.
 
-For a simple log view, use:
+For a simple log view, prefer an inline remote command so no helper needs to be staged:
 
-~~~bash
-.agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_log_tail.sh slurm-123456.out 80
+~~~powershell
+& $SshExe -F $SshConfig bscc-a "tail -n 80 '/absolute/remote/job-directory/slurm-123456.out'"
 ~~~
 
-The maximum tail length is bounded. Do not dump full large logs into the Agent context.
+The standalone bscc_a_log_tail.sh helper can also be staged like the diagnosis helper when its argument validation is useful. The maximum tail length is bounded. Do not dump full large logs into the Agent context.
 
 ## 6. Operational loop
 
