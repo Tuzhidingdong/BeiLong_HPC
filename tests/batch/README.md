@@ -24,7 +24,7 @@ Do not clone this repository into /public1/home/sc50837, and do not place test f
 | Quantum ESPRESSO | Discovers the newest loadable qe/* module and runs the pw.x help/runtime path | Executable/runtime evidence only; no SCF without a supplied pseudopotential |
 | DeePMD-kit | Loads the observed deepmd-kit/r0.11-fenggl module and imports deepmd | Python package import; no model inference without a model |
 | PLUMED | Loads the observed plumed/2.5.4-intel17-cjj module and runs plumed --version | Standalone CLI version |
-| Gaussian 16 | Uses g16 on PATH or the already observed $HOME/apps/g16/g16; H2 HF/STO-3G single point | Normal termination of Gaussian |
+| Gaussian 16 | Uses g16 on PATH, then wcl/apps/g16/g16, then the already observed $HOME/apps/g16/g16; H2 HF/STO-3G single point | Normal termination of Gaussian |
 
 Applications run in isolated subshells, each with a fresh Modules environment. One failed application does not prevent the remaining checks from running.
 
@@ -57,6 +57,7 @@ $SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
 $Repo = "F:\cp2k practical\BeiLong_HPC"
 
 & $SshExe -F $SshConfig bscc-a "mkdir -p /public1/home/sc50837/wcl/.hpc/batch-smoke /public1/home/sc50837/wcl/.hpc/validation"
+if ($LASTEXITCODE -ne 0) { throw "Remote directory preparation failed." }
 $RemoteScript = "/public1/home/sc50837/wcl/.hpc/batch-smoke/run-batch-smoke.slurm"
 $Exists = & $SshExe -F $SshConfig -o BatchMode=yes bscc-a "test -e '$RemoteScript' && echo EXISTS || echo ABSENT"
 if ($Exists -match "EXISTS") { throw "Remote test script already exists; inspect it before replacing." }
