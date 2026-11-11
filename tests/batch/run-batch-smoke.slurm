@@ -32,6 +32,9 @@ fail_boundary() {
 
 [ -d "$ROOT" ] || fail_boundary
 [ "$(pwd -P)" = "$ROOT" ] || fail_boundary
+for guarded_path in "$ROOT/.hpc" "$ROOT/.hpc/batch-smoke" "$ROOT/.hpc/validation"; do
+    [ ! -L "$guarded_path" ] || fail_boundary
+done
 case "$RUN_DIR" in
     "$ROOT"/*) ;;
     *) fail_boundary ;;
@@ -298,6 +301,7 @@ test_orca() {
     cd "$RESULT_DIR/orca" || return 1
     "$ORCA_BIN" "$INPUT_DIR/orca-h2.inp" > orca.out 2>&1 || return 1
     grep -q "ORCA TERMINATED NORMALLY" orca.out || return 1
+    grep -Eq "5\.0\.1" orca.out || return 1
 }
 
 test_lammps() {
@@ -307,6 +311,8 @@ test_lammps() {
     [ "$status" -eq 0 ] || return "$status"
     LMP_BIN=$(command -v lmp 2>/dev/null || true)
     [ -n "$LMP_BIN" ] || LMP_BIN=$(command -v lmp_mpi 2>/dev/null || true)
+    [ -n "$LMP_BIN" ] || LMP_BIN=$(command -v lmp_openmpi 2>/dev/null || true)
+    [ -n "$LMP_BIN" ] || LMP_BIN=$(command -v lmp_mpi_openmpi 2>/dev/null || true)
     [ -n "$LMP_BIN" ] || LMP_BIN=$(command -v lmp_intel_cpu_intelmpi 2>/dev/null || true)
     [ -n "$LMP_BIN" ] || return 1
     echo "Selected module: $SELECTED_MODULE"
