@@ -60,6 +60,7 @@ The supplied RSA SHA-256 fingerprint must be checked before adding the host key 
 After configuring the local SSH alias and verifying the host key, run the read-only probe from the intended remote project directory. Windows PowerShell does not support Bash-style `< file` redirection, so use `cmd.exe` for the input redirection:
 
 ```powershell
+Set-Location "F:\cp2k practical\Beilong_HPC"
 $probe = (Resolve-Path ".\.agents\skills\bscc-a-hpc-workflow\scripts\bscc_a_probe.sh").Path
 $cmd = 'ssh beilong-bscc-a bash -s < "' + $probe + '"'
 cmd.exe /d /c $cmd
@@ -82,7 +83,7 @@ The probe reports identity, the current storage mount, quota output, Slurm parti
 
 The connection, login-node label, storage/module initialization pattern, username, public endpoint, SSH port, and supplied RSA fingerprint are recorded as **user-supplied configuration**. They have not been live-tested by this repository build.
 
-The BSCC Slurm account, valid partitions, QoS, storage mount/quota details, available module catalogue, application builds, and batch launch conventions remain **to be discovered on the live cluster**. The smoke-test procedure is deliberately gated on that discovery and explicit authorization to submit a test job.
+The user-reported default storage quota is 500 GB; the effective quota for the selected filesystem must still be confirmed. The BSCC Slurm account, valid partitions, QoS, storage mount details, available module catalogue, application builds, and batch launch conventions remain **to be discovered on the live cluster**. The smoke-test procedure is deliberately gated on that discovery and explicit authorization to submit a test job.
 
 ## Scope
 
