@@ -106,6 +106,16 @@ Run the compact read-only probe from the intended remote project directory only 
 - Never delete remote data, cancel jobs, change SSH settings, or submit a smoke/production job without the applicable user authorization.
 - Never infer GPU support from a partition name or device listing.
 
+## Local helper tests
+
+Run the local-only unit tests from the repository root with:
+
+~~~powershell
+python -m unittest discover -s tests/unit -v
+~~~
+
+These tests do not connect to BSCC or submit a Slurm job. Their presence is not a claim that they have already passed on the owner's workstation.
+
 ## Validation status
 
 The workstation-to-BSCC SSH public-key connection through the dedicated alias has been confirmed by the project owner on 2026-11-11. The host-key fingerprint and Ed25519 public-key fingerprint are recorded in the connection profile.
