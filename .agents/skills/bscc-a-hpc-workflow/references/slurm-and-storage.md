@@ -1,12 +1,26 @@
 # BSCC-A Slurm and storage operating rules
 
-## Discovery is mandatory
+## Known cluster observations
 
-No BSCC-A Slurm account, partition name, QoS, time limit, default partition, node capacity, or GPU policy has been independently verified in this repository. Do not reuse UCAS values such as `research`, `node`, `gpu`, or `normal`.
+The following values came from user-provided live login/partition observations. They are useful for orientation but must be checked again immediately before submission. They do not establish account ACLs, availability, default partition, or QoS.
 
-Run the following read-only checks on the live cluster before preparing a production job:
+| Partition observed | User-observed configuration | Operational interpretation |
+|---|---|---|
+| amd_256 | 1 node; 64 CPU cores; 256 GB memory | Small-memory CPU option |
+| amd_512 | 64 CPU cores; 512 GB memory | Large-memory CPU option; node count/availability must be queried |
+| amd_1T | 64 CPU cores; 1 TB memory | High-memory option; live policy must be queried |
+| amd_2T | 64 CPU cores; 2 TB memory | High-memory option; live policy must be queried |
+| amd_test | 64 CPU cores; maximum wall time observed as 30 minutes | Short test only; confirm live time limit |
+| amd_16core | 16 CPU cores; single-node option | Smaller CPU option |
+| amd_fast | 64 CPU cores; high-frequency CPU option | Frequency-oriented option; confirm current policy |
 
-```bash
+Do not infer a default partition, account, QoS, node count, free capacity, or permission from this table. The BSCC-A Slurm account association and QoS were not captured in the current evidence record. Do not reuse UCAS values such as research, node, gpu, or normal.
+
+## Mandatory live discovery before a production submission
+
+Run targeted read-only commands from the project directory:
+
+~~~bash
 hostname
 whoami
 pwd -P
@@ -17,74 +31,92 @@ sacctmgr -nP show assoc user="$USER" format=User,Account,Partition,QOS
 squeue -u "$USER"
 df -h "$PWD"
 lfs quota -uh "$USER" "$PWD"
-```
+~~~
 
-Some sites restrict `sacctmgr` output to administrators. If it is denied, record that as unavailable and use the documented account/partition guidance from the administrator; do not guess an account or attempt to bypass permissions.
+Some sites restrict sacctmgr output to administrators. If it is denied, record the association as unavailable and use only written site guidance. Do not guess an account or bypass permissions.
 
-To inspect partition policy and node state when permitted:
+When permitted, inspect partition policy and node state:
 
-```bash
+~~~bash
 scontrol show partition
-scontrol show config
 sinfo -R
-```
+~~~
 
-Query dynamic availability immediately before submission. A previous `sinfo` snapshot is not a promise that a node or resource is currently available.
+Dynamic availability changes. Query sinfo and the user's queue immediately before choosing resources. A partition can exist without being available to the user's account.
 
-## Storage and module-script coupling
+## Storage and Modules coupling
 
-The actual project directory determines which Modules initialization file to source:
+The user's observed home directory is /public1/home/sc50837. The observed project storage mount is therefore public1, but the active calculation directory must still be checked with pwd -P.
 
-| Physical working-directory prefix | Initialization |
+For a project under /public1:
+
+~~~bash
+source /public1/soft/modules/module.sh
+~~~
+
+Previously supplied possible module initialization paths:
+
+| Actual working-directory prefix | Candidate initialization file |
 |---|---|
-| `/public1` or beneath it | `source /public1/soft/modules/module.sh` |
-| `/public3` or beneath it | `source /public3/soft/modules/module.sh` |
-| `/public4` or beneath it | `source /public4/soft/modules/module.sh` |
+| /public1 or below | /public1/soft/modules/module.sh |
+| /public3 or below | /public3/soft/modules/module.sh |
+| /public4 or below | /public4/soft/modules/module.sh |
 
-Use `pwd -P` to resolve symlinks before selecting the file. The batch script must make this decision from its own working directory (`SLURM_SUBMIT_DIR`), not from the login shell's earlier directory. If the project directory is outside these prefixes, stop and discover the correct site-provided initialization procedure rather than sourcing a guessed path.
+Choose from the resolved physical working directory, not from memory or the login-node label. Confirm the file is readable. The batch script must initialize Modules from its own SLURM_SUBMIT_DIR. Do not source several mount-specific module files together.
 
-Quota and free-space checks must target the actual filesystem containing the project. The user's supplied command is `lfs quota -uh "$USER" ~`; use `"$PWD"` as the path when checking a project on a different filesystem. `df -h` reports filesystem-level capacity and is not a substitute for the user's quota. Never describe the nominal 500 GB default quota as guaranteed until the live command confirms the relevant account/filesystem.
+The user's nominal 500 GB default quota is a report, not a verified effective quota. Check the actual project mount:
 
-Do not assume that `/tmp` is shared between login and compute nodes, persistent, or suitable for large output. Keep large trajectories and restart files on the intended BSCC project filesystem unless the user asks to retrieve them.
+~~~bash
+lfs quota -uh "$USER" "$PWD"
+df -h "$PWD"
+~~~
+
+df reports filesystem capacity, not personal quota. The home directory and project directory may reside on different filesystems. Do not assume /tmp is shared, persistent, or appropriate for large results.
+
+## Login-node and network restrictions
+
+- Do not run production calculations on login nodes.
+- Compilation on a login node is limited to at most two processes. Use no more than make -j2 for an allowed lightweight build step; move substantial builds to an approved compute allocation or follow administrator instructions.
+- Submit all substantial calculations through Slurm.
+- The login node has an internet proxy according to user observation, but compute nodes do not have direct internet access. Do not assume the proxy is inherited by Slurm jobs. Pre-stage required software, packages, pseudopotentials, and data through an approved route.
+- Do not run large data processing, trajectory analysis, or broad filesystem scans on a login node.
 
 ## Job preparation and submission
 
-- Production workloads must run under Slurm, never directly on the login node.
-- Confirm the user's account association and the target partition's account/QoS access.
-- Confirm the target storage path and its matching module initialization script.
-- Determine nodes, tasks, CPUs per task, memory, wall time, and GPU requests from the input and live policy.
-- Inspect the exact module and executable after loading the application environment.
-- Do not assume that the example `mpi/oneAPI/2022.1` module is an application module or that it is the right MPI stack for every application.
-- Do not add an account, partition, QoS, or site-specific constraint to a script without live evidence.
-- Keep each calculation in a dedicated directory and do not reuse an existing directory if it contains results.
+Before submission:
+1. Confirm the account association, target partition ACL, QoS, time limit, and current availability.
+2. Resolve the real remote project directory and inspect quota/free space on that mount.
+3. Confirm that the module initialization file for that mount is readable.
+4. Inspect the application module and executable, version/build, compiler/MPI stack, and license/access requirements.
+5. Determine nodes, tasks, CPUs per task, memory, wall time, and accelerator requests from the input and live policy.
+6. Build the batch script in a unique calculation directory. Inspect the entire script before submission.
+7. Use a unique directory and preserve existing files. Never add a guessed account, partition, QoS, or site-specific constraint.
 
-Submit only after the inputs, remote destination, and resource request are resolved. The user's explicit request to submit is sufficient authorization once those details are known; ask one focused question if an important resource decision cannot be inferred.
+Submit only when the user requested execution and the inputs, destination, and resource request are resolved. A successful sbatch response proves only that the scheduler accepted the request; capture the Job ID and monitor it.
 
 ## Monitoring and accounting
 
-Use:
-
-```bash
+~~~bash
 squeue -j JOB_ID
 scontrol show job JOB_ID
 sacct -X -j JOB_ID --format=JobIDRaw,JobName,Partition,State,Elapsed,AllocCPUS,ReqMem,ExitCode
 sacct -j JOB_ID --format=JobIDRaw,State,Elapsed,AllocCPUS,NTasks,MaxRSS,MaxRSSNode,MaxRSSTask,ExitCode,NodeList
-```
+~~~
 
-Use `sacct -X` for allocation status/request summaries. Query without `-X` for step-level metrics. Interpret `MaxRSS` as a maximum task resident set, not automatically as total MPI job memory. A missing `squeue` entry is not proof of success.
+Use sacct -X for allocation state/request summaries. Query without -X for step-level utilization. MaxRSS is a task-level maximum, not automatically aggregate MPI job memory.
 
-Classify scheduler terminal states separately from application status. For scientific calculations, require Slurm completion with a zero exit code, an application-specific normal-termination marker, and expected output artifacts. Do not infer convergence or scientific validity from scheduler status alone.
+A job disappearing from squeue is not evidence of success. Require scheduler COMPLETED and exit code 0:0, then inspect the application's own normal-termination marker and expected outputs. Scheduler and application success do not alone prove scientific convergence or correctness.
 
 ## File transfer and result retrieval
 
-- Use SCP for an explicit, inventoried file list. Use recursive transfer only when the user explicitly asks for a directory and its contents have been inventoried.
-- Verify every transferred file with SHA-256 on both sides.
+- Use SCP for an explicit file list; use recursive transfer only when explicitly requested after inventory.
+- Verify every transferred file with SHA-256 locally and remotely.
 - Never overwrite remote or local files silently.
-- Download selected result files directly to the parent directory of the primary local application input. Do not create a `results`, `output`, `downloads`, or other local folder by default.
-- If a local basename already exists, compare hashes: skip if identical; otherwise preserve the old file and use a collision-safe job-specific suffix for the downloaded copy.
-- Keep large trajectories, checkpoints, and restart data remote by default.
-- Before retrieval, report the exact selected files and sizes when available.
+- Retrieve selected results to the parent directory of the primary local application input. Do not create a local results/output/download folder by default.
+- If a target filename already exists, compare hashes. Skip if identical; otherwise preserve the existing file and use a collision-safe Job-ID suffix for the retrieved copy.
+- Keep large trajectories, restart files, checkpoints, and bulky raw output on the cluster unless explicitly requested.
+- Report selected result files and approximate sizes before retrieval when available.
 
 ## Prohibited defaults
 
-Do not use UCAS partition/account examples, old public examples, or another user's scripts as BSCC-A policy. Do not cancel jobs, delete files, clean project directories, change permissions, or alter account/SSH configuration without explicit authorization.
+Never import UCAS account, partition, QoS, storage, module, or resource values into BSCC-A scripts. Do not cancel jobs, delete files, clean project directories, change permissions, or alter credentials without explicit authorization.
