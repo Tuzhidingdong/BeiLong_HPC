@@ -123,7 +123,7 @@ class JobRecordTests(unittest.TestCase):
             record.ssh_sacct("bscc-a", "777", True, config)
         command = run.call_args.args[0]
         self.assertIn("-F", command)
-        self.assertEqual(command[command.index("-F") + 1], config)
+        self.assertEqual(command[command.index("-F") + 1], str(Path(config).expanduser()))
         self.assertIn("bscc-a", command)
 
 
