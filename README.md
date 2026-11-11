@@ -1,90 +1,117 @@
 # BeiLong HPC Remote Workflow (BSCC-A)
 
-A project-local Agent Skill for operating the Beijing Super Cloud Computing Center (BSCC), A partition, from a Windows/PowerShell workstation. It follows the layered design of [UCAS_hpc](https://github.com/Tuzhidingdong/UCAS_hpc), but keeps BSCC-specific connection, storage, module, and Slurm facts separate.
+A project-local Agent Skill for operating the Beijing Super Cloud Computing Center (BSCC-A) from a Windows/PowerShell workstation. It follows the layered design of [UCAS_hpc](https://github.com/Tuzhidingdong/UCAS_hpc), while keeping BSCC-specific connection, storage, software, and Slurm facts separate.
 
-The local Windows project remains authoritative. BSCC is the remote execution environment.
+The active local scientific project remains authoritative. BSCC-A is the remote execution target, not the development workspace.
 
 ## Repository layout
 
-```text
+~~~text
 BeiLong_HPC/
 ├── .agents/skills/bscc-a-hpc-workflow/
 │   ├── SKILL.md
 │   ├── references/
 │   │   ├── bscc-a-profile.md
 │   │   ├── slurm-and-storage.md
-│   │   └── software-environment.md
+│   │   ├── software-environment.md
+│   │   └── advanced-operations.md
 │   ├── scripts/
 │   │   ├── bscc_a_probe.sh
+│   │   ├── bscc_a_job_record.py
+│   │   ├── bscc_a_resource_advisor.py
+│   │   ├── bscc_a_job_diagnose.sh
+│   │   ├── bscc_a_log_tail.sh
 │   │   └── normalize_slurm.ps1
+│   ├── .hpc/.gitignore
 │   └── templates/
 │       ├── project-config/hpc-project.example.json
 │       └── slurm/bscc-a-smoke.slurm
-├── tests/smoke/README.md
+├── tests/
+│   ├── smoke/
+│   └── unit/
 ├── .gitattributes
 ├── .gitignore
 ├── install.ps1
 └── README.md
-```
+~~~
 
-## Local workspace
+## Install into a local project
 
-The initial workstation path supplied for this project is:
+In Windows PowerShell:
 
-```text
-F:\cp2k practical\Beilong_HPC
-```
+~~~powershell
+git clone https://github.com/Tuzhidingdong/BeiLong_HPC.git
+Set-Location .\BeiLong_HPC
+.\install.ps1 -WorkspacePath "F:\path\to\your\scientific-project"
+~~~
 
-When this repository itself is that workspace, the Skill is already in its project-local location and no installation step is needed. To copy the Skill into a different workspace:
+The installer copies the Skill into:
 
-```powershell
-.\install.ps1 -WorkspacePath "F:\path\to\another-project"
-```
+~~~text
+<workspace>/.agents/skills/bscc-a-hpc-workflow/
+~~~
 
-Use `-Force` only when intentionally updating an existing installed copy:
+To update an existing installed copy after pulling repository changes:
 
-```powershell
-.\install.ps1 -WorkspacePath "F:\path\to\another-project" -Force
-```
+~~~powershell
+git pull origin main
+.\install.ps1 -WorkspacePath "F:\path\to\your\scientific-project" -Force
+~~~
 
-The installer only copies local Skill files. It does not alter SSH configuration, connect to BSCC, upload files, install software, or submit jobs. Updating an installed copy preserves unrelated local files in the Skill directory.
+The installer copies tracked Skill files and preserves unrelated local files, including the local job ledger. It does not alter SSH configuration, connect to BSCC, upload data, install software, or submit jobs. When this repository itself is the active workspace, the Skill is already at its project-local location and no installation step is needed.
 
-## Connection
+## Verified workstation connection
 
-The Skill uses the local OpenSSH alias `beilong-bscc-a`, targeting the user-supplied primary public endpoint `36.103.203.5:22` as `sc50837`. See [the BSCC-A profile](.agents/skills/bscc-a-hpc-workflow/references/bscc-a-profile.md) for the exact SSH configuration and host-key verification procedure.
+The project owner's successful connection uses the dedicated Windows OpenSSH config:
 
-The supplied RSA SHA-256 fingerprint must be checked before adding the host key to `known_hosts`. The backup gateway `47.94.16.87` is not silently substituted: verify its host key independently before using it. Never store passwords, private keys, or access tokens in this repository.
+- Alias: bscc-a
+- Dedicated config: %USERPROFILE%\.ssh\config_bscc_a
+- Gateway: ssh.cn-hongkong-1.paracloud.com:22
+- Login name: sc50837@BSCC-A
+- Expected Linux account: sc50837
+- Dedicated known-hosts file: %USERPROFILE%\.ssh\known_hosts_paracloud_hk
 
-## First connection and environment discovery
+Always pass the dedicated config explicitly:
 
-After configuring the local SSH alias and verifying the host key, run the read-only probe from the intended remote project directory. Windows PowerShell does not support Bash-style `< file` redirection, so use `cmd.exe` for the input redirection:
+~~~powershell
+$SshExe = "$env:WINDIR\System32\OpenSSH\ssh.exe"
+$SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
+& $SshExe -F $SshConfig bscc-a "whoami; hostname -f; pwd -P"
+~~~
 
-```powershell
-Set-Location "F:\cp2k practical\Beilong_HPC"
-$probe = (Resolve-Path ".\.agents\skills\bscc-a-hpc-workflow\scripts\bscc_a_probe.sh").Path
-$cmd = 'ssh beilong-bscc-a bash -s < "' + $probe + '"'
-cmd.exe /d /c $cmd
-```
+The gateway assigns login nodes dynamically. Never hard-code ln23, ln24, ln25, or an internal login-node address. The dedicated config and Windows ssh-agent isolate this connection from other SSH services such as UCAS. Never commit a private key or passphrase. See the [connection profile](.agents/skills/bscc-a-hpc-workflow/references/bscc-a-profile.md).
 
-The probe reports identity, the current storage mount, quota output, Slurm partitions/account associations, and the module environment. It does not submit jobs or modify project files. If the remote project has not yet been assigned to a storage mount, first inspect the available locations and agree on the project root; do not create one by guess.
+## First discovery and operating model
 
-## Operating defaults
+Run the compact read-only probe from the intended remote project directory only when first discovering the environment or when the site configuration changes. Routine questions should use one targeted command rather than repeating a broad diagnostic.
 
-- Use SSH for commands and status; SCP for explicitly selected files.
-- Initialize Modules from the storage mount containing the actual working directory: `/public1/soft/modules/module.sh`, `/public3/soft/modules/module.sh`, or `/public4/soft/modules/module.sh`.
-- Treat `mpi/oneAPI/2022.1` as a user-supplied candidate module until `module avail`, `module show`, and an application runtime probe confirm it.
-- Discover Slurm account, partitions, QoS, limits, and current availability before choosing resources. No account, partition, QoS, or resource default is hard-coded.
-- Run substantial calculations through Slurm, never directly on the login node.
-- Verify transfers with SHA-256. Do not recursively upload or download by default.
-- Download selected outputs directly beside the primary local application input, not into a newly invented results directory. Never overwrite an existing file silently.
-- A successful `sbatch` response is not evidence of a successful scientific calculation. Check Slurm accounting and the application's normal-termination evidence.
+- Login home observed: /public1/home/sc50837.
+- Modules initialization observed for /public1: /public1/soft/modules/module.sh.
+- The user reported a nominal default quota of 500 GB; confirm the effective quota on the selected filesystem.
+- User-observed partitions include amd_256, amd_512, amd_1T, amd_2T, amd_test, amd_16core, and amd_fast. Query live account permissions, partition policy, limits, and availability before every resource choice.
+- Substantial calculations must use Slurm. Do not run production calculations on login nodes; login-node compilation is limited to at most two processes.
+- The login node has an internet proxy according to user observation; compute nodes do not have direct internet access.
 
-## Initial validation status
+## Workflow and safety defaults
 
-The connection, login-node label, storage/module initialization pattern, username, public endpoint, SSH port, and supplied RSA fingerprint are recorded as **user-supplied configuration**. They have not been live-tested by this repository build.
+- Resolve the active local project root; do not hard-code a previous project's path.
+- Read the project-local hpc-project.json if present. Do not invent a remote project directory or scheduler account.
+- Use SSH for commands/status and SCP for explicitly selected files, always through the dedicated config.
+- Upload only inventoried inputs and dependencies; verify SHA-256 on both sides.
+- Prepare and inspect Slurm scripts before submission. Do not run calculations directly on login nodes.
+- Track each submitted Job ID locally with input/script hashes and synchronize Slurm state read-only.
+- A PASS requires both scheduler COMPLETED/0:0 and an application-specific normal-termination marker.
+- Use only matching successful production runs for resource advice; smoke tests are excluded.
+- Retrieve selected output files beside the primary local application input. Do not create a new local results folder or overwrite an existing file silently.
+- Never delete remote data, cancel jobs, change SSH settings, or submit a smoke/production job without the applicable user authorization.
+- Never infer GPU support from a partition name or device listing.
 
-The user-reported default storage quota is 500 GB; the effective quota for the selected filesystem must still be confirmed. The BSCC Slurm account, valid partitions, QoS, storage mount details, available module catalogue, application builds, and batch launch conventions remain **to be discovered on the live cluster**. The smoke-test procedure is deliberately gated on that discovery and explicit authorization to submit a test job.
+## Validation status
+
+The workstation-to-BSCC SSH public-key connection through the dedicated alias has been confirmed by the project owner on 2026-11-11. The host-key fingerprint and Ed25519 public-key fingerprint are recorded in the connection profile.
+
+SCP round-trip, Slurm account/QoS association, current partition ACL/limits, effective project-filesystem quota, available scientific modules, application runtime, and a Slurm smoke job are not yet claimed as validated. The smoke procedure is gated on live discovery and explicit authorization. See [the latest connection validation record](tests/validation/2026-11-11-ssh-connection.md).
 
 ## Scope
 
-This first implementation establishes a cluster-specific Skill, read-only discovery helper, Windows line-ending normalizer, project configuration template, and safe minimal Slurm smoke template. It does not claim that any application module or production resource profile has been validated. Extend the software catalogue and application-specific templates only from live evidence.
+This repository provides the BSCC-A-specific Agent Skill, SSH profile, read-only discovery, storage-aware Modules guidance, Slurm templates, local job ledger, conservative resource advisor, bounded diagnosis helpers, and validation procedures. It does not install software, invent production resource requests, guarantee application performance, or make scientific-validity decisions.
