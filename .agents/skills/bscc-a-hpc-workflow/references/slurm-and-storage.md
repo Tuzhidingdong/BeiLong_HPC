@@ -20,7 +20,11 @@ The project owner observed the following through live Slurm commands:
 
 The earlier `sinfo` snapshot showed 64 CPUs allocated and 192 idle in `amd_test`; `amd_256`, `MS1`, and `MS2` were heavily allocated at that moment. These are time-sensitive observations, not a reservation or a current capacity guarantee.
 
-**Operational choice:** `amd_test` is the most appropriate first target for a short single-node smoke test because its maximum wall time is 30 minutes. Re-query `sinfo`, `squeue`, and partition policy immediately before submission. Do not send production workloads to `amd_test`.
+**Operational choice:** the user supplied a previously successful CP2K script using `amd_256`, one node, and 64 tasks. The consolidated software smoke matrix therefore follows that known working launch pattern, with a 20-minute wall-time ceiling. This is a one-node compatibility check, not a multi-node test. `amd_test` remains available for isolated tests subject to its 30-minute cap. Re-query `sinfo`, `squeue`, and partition policy immediately before submission.
+
+## Mandatory remote workspace boundary
+
+The user's only permitted BSCC-A project workspace is `/public1/home/sc50837/wcl`. All uploaded files, generated inputs, Slurm scripts, stdout/stderr, calculation scratch, result files, caches, and records must remain beneath this root. Use `wcl/.hpc/` for Skill-managed validation and job metadata. Never create files in `/public1/home/sc50837` beside `wcl`, and reject any destination whose resolved physical path escapes `wcl`.
 
 ## Mandatory live discovery before each submission
 
@@ -79,7 +83,7 @@ Before submission:
 7. Upload only explicit files and verify SHA-256 locally and remotely.
 8. Preserve all existing data. Do not overwrite an existing remote input or output silently.
 
-The repository's CP2K 2025.2 H2 smoke example is a **single-node, one-task, one-CPU** test targeting `amd_test`, with account `newbscc-a`, QoS `normal`, 2 GB requested memory, and a 5-minute wall time. This is a prepared proposal, not a submitted job. Its exact script and input must be reviewed before use; check live availability and policy again first.
+The consolidated suite in `tests/batch/run-batch-smoke.slurm` performs the CP2K, ORCA, LAMMPS, GROMACS, QE runtime, DeePMD import, PLUMED CLI, and Gaussian checks inside one `amd_256` allocation. It follows the owner's known one-node/64-task pattern. Its prepared script is not a submitted job; review the exact script, verify its SHA-256, and check live availability before submission.
 
 A successful `sbatch` response proves only that the scheduler accepted the request. Capture the Job ID and monitor the job.
 
