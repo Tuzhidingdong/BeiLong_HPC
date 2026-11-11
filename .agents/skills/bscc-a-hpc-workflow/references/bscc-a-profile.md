@@ -22,7 +22,7 @@ This profile separates **user-supplied values** from details that must be confir
 | Backup gateway | `47.94.16.87` | User supplied; independent host-key verification required |
 | SSH port | `22` | User supplied |
 | Linux username | `sc50837` | User supplied |
-| RSA host-key fingerprint | `SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0` | User supplied; verify against the endpoint before trust-on-first-use |
+| RSA host-key fingerprint | `SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0` | Exact 3072-bit RSA fingerprint match observed from `36.103.203.5:22` using `ssh-keyscan` + `ssh-keygen` on 2026-11-11; SSH login and known-hosts installation still pending |
 | Authentication method/private-key path | Not recorded | Discover locally; never commit credentials |
 
 The public endpoint is the primary connection target for the workstation configuration. Do not replace it with `172.20.3.5` unless the workstation is demonstrably on a network that can route to that private address.
@@ -52,7 +52,7 @@ ssh-keyscan -T 5 -p 22 -t rsa 36.103.203.5 2>$null |
     ssh-keygen -lf - -E sha256
 ```
 
-The output must contain the exact fingerprint:
+The output must contain the exact fingerprint. On 2026-11-11, the workstation returned a 3072-bit RSA key whose SHA-256 fingerprint exactly matched the value below. This confirms the scanned key matches the user-supplied fingerprint; it does not by itself confirm successful account login. The key had not yet been added to `known_hosts` at the time of that test:
 
 ```text
 SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0
