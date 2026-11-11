@@ -1,27 +1,32 @@
 {
   "schema_version": 1,
-  "connection_alias": "beilong-bscc-a",
-  "connection": {
-    "host": "36.103.203.5",
+  "connection_alias": "bscc-a",
+  "ssh": {
+    "config_file": "%USERPROFILE%/.ssh/config_bscc_a",
+    "host": "ssh.cn-hongkong-1.paracloud.com",
     "port": 22,
-    "username": "sc50837",
-    "backup_gateway": "47.94.16.87",
-    "host_key_fingerprint_sha256": "SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0"
+    "login_name": "sc50837@BSCC-A",
+    "expected_linux_user": "sc50837",
+    "known_hosts_file": "%USERPROFILE%/.ssh/known_hosts_paracloud_hk",
+    "host_key_fingerprint_sha256": "SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0",
+    "authentication": "Windows OpenSSH Ed25519 key via ssh-agent",
+    "local_key_filename": "id_ed25519_bscc_a"
   },
   "cluster": {
     "name": "Beijing Super Cloud Computing Center",
     "partition_context": "BSCC-A",
-    "login_node_label_reported": "ln24%bscc-a",
-    "internal_login_ip_reported": "172.20.3.5"
+    "login_node_is_dynamic": true
   },
   "slurm": {
     "account": null,
     "default_partition": null,
     "default_qos": null,
-    "require_live_discovery_before_submission": true
+    "require_live_discovery_before_submission": true,
+    "observed_partition_names_are_hints_not_defaults": true
   },
   "storage": {
     "remote_project_root": null,
+    "observed_home": "/public1/home/sc50837",
     "module_init_by_mount": {
       "/public1": "/public1/soft/modules/module.sh",
       "/public3": "/public3/soft/modules/module.sh",
@@ -29,15 +34,17 @@
     },
     "quota_check_command": "lfs quota -uh \"$USER\" \"$PWD\"",
     "reported_default_quota_gb": 500,
-    "quota_status": "user-reported-default; verify live on the target filesystem"
+    "quota_status": "user-reported nominal value; verify live on the actual project filesystem"
   },
   "project": {
     "slug": "replace-with-project-slug",
+    "local_workspace_root": "resolve-from-active-Antigravity-workspace",
     "remote_directory": null,
     "default_policy": "local-workspace-is-authoritative"
   },
   "transfer": {
-    "method": "scp",
+    "method": "scp-via-dedicated-ssh-config",
+    "ssh_config_argument": "-F %USERPROFILE%/.ssh/config_bscc_a",
     "verify_sha256": true,
     "recursive_upload_by_default": false,
     "recursive_download_by_default": false,
@@ -51,5 +58,12 @@
     ],
     "candidate_modules_are_not_validated": true,
     "never_assume_gpu_support": true
+  },
+  "safety": {
+    "never_modify_default_ssh_config": true,
+    "never_store_private_key_or_passphrase": true,
+    "never_run_production_workload_on_login_node": true,
+    "login_node_compile_process_limit": 2,
+    "compute_nodes_internet_access": false
   }
 }
