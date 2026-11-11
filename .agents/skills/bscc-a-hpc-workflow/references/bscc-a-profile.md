@@ -22,7 +22,7 @@ This profile separates **user-supplied values** from details that must be confir
 | Backup gateway | `47.94.16.87` | User supplied; independent host-key verification required |
 | SSH port | `22` | User supplied |
 | Linux username | `sc50837` | User supplied |
-| RSA host-key fingerprint | `SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0` | Exact 3072-bit RSA fingerprint match observed from `36.103.203.5:22` using `ssh-keyscan` + `ssh-keygen` on 2026-11-11; SSH login and known-hosts installation still pending |
+| RSA host-key fingerprint | `SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0` | Exact 3072-bit RSA fingerprint match observed on 2026-11-11; written to dedicated local file `~/.ssh/known_hosts_beilong_bscc_a`; login was attempted but server rejected the supplied account password as too weak |
 | Authentication method/private-key path | Not recorded | Discover locally; never commit credentials |
 
 The public endpoint is the primary connection target for the workstation configuration. Do not replace it with `172.20.3.5` unless the workstation is demonstrably on a network that can route to that private address.
