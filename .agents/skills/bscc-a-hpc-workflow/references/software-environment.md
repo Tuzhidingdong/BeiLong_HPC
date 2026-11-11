@@ -93,6 +93,12 @@ Use explicit status levels for every application:
 
 Never promote a lower level into a higher one. The CP2K builds listed above currently reach level 3 only.
 
+## Consolidated software smoke matrix
+
+The repository includes `../tests/batch/run-batch-smoke.slurm`, a single-allocation suite based on the user's previously successful `amd_256`, one-node, 64-task CP2K launch. It uses isolated subshells so compiler/MPI module stacks do not leak between applications. The suite exercises CP2K 2025.1 and 2025.2, ORCA 5.0.1, a dynamically discovered loadable LAMMPS module, a dynamically discovered loadable GROMACS module, a dynamically discovered QE module (runtime/help only because no pseudopotential is bundled), DeePMD module import (no model inference), the observed standalone PLUMED module, and Gaussian 16 if the existing executable is available.
+
+The suite is designed to write everything only beneath `/public1/home/sc50837/wcl/.hpc/validation/`. `SKIP` is not a PASS. A real calculation PASS requires its application-specific normal-termination marker and output artifact, plus Slurm `COMPLETED` and exit code `0:0`. The suite has been committed to GitHub but has not yet been submitted on BSCC-A.
+
 ## Module discovery
 
 Use focused read-only discovery:
