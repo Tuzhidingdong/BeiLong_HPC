@@ -57,9 +57,15 @@ $SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
 $Repo = "F:\cp2k practical\BeiLong_HPC"
 
 & $SshExe -F $SshConfig bscc-a "mkdir -p /public1/home/sc50837/wcl/.hpc/batch-smoke /public1/home/sc50837/wcl/.hpc/validation"
+$RemoteScript = "/public1/home/sc50837/wcl/.hpc/batch-smoke/run-batch-smoke.slurm"
+$Exists = & $SshExe -F $SshConfig -o BatchMode=yes bscc-a "test -e `$RemoteScript && echo EXISTS || echo ABSENT"
+if ($Exists -match "EXISTS") { throw "Remote test script already exists; inspect it before replacing." }
 
 & $ScpExe -F $SshConfig "$Repo\.agents\skills\bscc-a-hpc-workflow\tests\batch\run-batch-smoke.slurm" "bscc-a:/public1/home/sc50837/wcl/.hpc/batch-smoke/run-batch-smoke.slurm"
 if ($LASTEXITCODE -ne 0) { throw "SCP upload failed." }
+
+& $SshExe -F $SshConfig bscc-a "bash -n `$RemoteScript"
+if ($LASTEXITCODE -ne 0) { throw "Remote bash syntax check failed; do not submit." }
 ~~~
 
 The upload is one selected script file, not a recursive project transfer. Verify its SHA-256 on both ends before submission:
