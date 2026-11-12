@@ -123,7 +123,7 @@ Reuse the verified connection, account, storage, and software profiles. A new in
 2. Resolve the remote directory physically and enforce the `wcl` boundary before writing.
 3. Query only the selected partition's current state and time limit:
    ```bash
-   sinfo -h -p "$PARTITION" -o '%P %a %l'
+   sinfo -h -p "$PARTITION" -o '%P %a %l %D %C'
    ```
 4. Reuse the previously validated exact module, executable, and launch convention. Load the module inside the batch script; do not repeat `module avail`, `module show`, `ldd`, or dependency inventory for an unchanged software profile.
 5. Verify the explicit input list and SHA-256 transfer. Inspect the resource request and complete batch script.
