@@ -40,4 +40,4 @@ The observed BSCC-A policy on `amd_256` was `SelectType=select/linear` and `Over
 
 This three-allocation plan is a scheduling recommendation, not a completed test run. Do not infer the untested GROMACS MD or corrected PLUMED Slurm smoke from module/CLI checks alone.
 
-All future project files, scratch, logs, inputs, outputs, and records must stay below `/public1/home/sc50837/wcl`.
+All future project files, scratch, logs, inputs, outputs, and records must stay below `/public1/home/sc50837/wcl`. New runs use the visible `/public1/home/sc50837/wcl/hpc/` directory tree (jobs, logs, records, inputs, outputs, cache, tmp) and every Slurm script uses exactly `#SBATCH --job-name=wcl`. The historical v2 run remains in its original hidden `.hpc/software-batch-v2/` location; do not move, rename, delete, or rerun it as part of this policy update.
