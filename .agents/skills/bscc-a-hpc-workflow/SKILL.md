@@ -23,7 +23,7 @@ Read the reference relevant to the task:
 
 ## Mandatory remote workspace boundary
 
-The only permitted BSCC-A workspace for this user is `/public1/home/sc50837/wcl`. This is a hard boundary, not a suggested default. Every file or directory created, uploaded, generated, executed, cached, logged, staged, or retrieved by this Skill must be below that path. This includes temporary inputs, application scratch, Slurm stdout/stderr, result files, Python caches, and Job records. Never create project files directly under `/public1/home/sc50837` or in sibling directories. Use `/public1/home/sc50837/wcl/.hpc/` for Skill-managed metadata and validation runs. Before any write, resolve the physical path and verify it remains under the allowed root; refuse path traversal and symlink escapes. Existing software installations outside `wcl` may be invoked read-only only when already installed and needed, but do not create or modify their files.
+The only permitted BSCC-A workspace for this user is `/public1/home/sc50837/wcl`. This is a hard boundary, not a suggested default. Every file or directory created, uploaded, generated, executed, cached, logged, staged, or retrieved by this Skill must be below that path. This includes temporary inputs, application scratch, Slurm stdout/stderr, result files, Python caches, and Job records. Never create project files directly under `/public1/home/sc50837` or in sibling directories. Use the visible `/public1/home/sc50837/wcl/hpc/` tree for new Skill-managed remote files. Standard layout: `hpc/jobs/`, `hpc/logs/`, `hpc/records/`, `hpc/inputs/`, `hpc/outputs/`, `hpc/cache/`, and `hpc/tmp/`. Do not create new hidden (dot-prefixed) directories under `wcl`. Before any write, resolve the physical path and verify it remains under the allowed root; refuse path traversal and symlink escapes. Existing software installations outside `wcl` may be invoked read-only only when already installed and needed, but do not create or modify their files. Apply `umask 077` before creating project files; create new private directories with mode 700 and ordinary files with mode 600. Do not recursively chmod existing trees. The old `.hpc` tree is historical and must not be renamed, moved, deleted, or rewritten until its contents and active-job references have been inspected and a separate migration is explicitly approved.
 
 ## Verified workstation connection
 
@@ -69,7 +69,8 @@ Observed on 2026-11-11:
 - Slurm 23.11.8.
 - Account association: account `newbscc-a`, QoS `normal`.
 - The inspected partitions `amd_test`, `amd_256`, `MS1`, and `MS2` allow all accounts and QoS values in their current ACL fields; each reported `Default=NO`.
-- `amd_test` was UP with a 30-minute maximum wall time. It is the first target for a small smoke test, subject to a fresh availability check.
+- `amd_256` is the preferred default partition to evaluate first for new work, subject to a fresh live availability/time-limit check and workload fit.
+- `amd_test` is a fallback for short tests that fit its 30-minute limit, not the default. Never choose a partition solely from a historical capacity snapshot.
 - Exact limits and the timestamped observations are recorded in [references/slurm-and-storage.md](references/slurm-and-storage.md).
 
 These are observations, not a permanent guarantee. Refresh the target partition's live availability before submission. Re-check account association and partition ACL only at initial setup, after an account/partition change, or when Slurm rejects a request.
@@ -127,7 +128,8 @@ Reuse the verified connection, account, storage, and software profiles. A new in
    ```
 4. Reuse the previously validated exact module, executable, and launch convention. Load the module inside the batch script; do not repeat `module avail`, `module show`, `ldd`, or dependency inventory for an unchanged software profile.
 5. Verify the explicit input list and SHA-256 transfer. Inspect the resource request and complete batch script.
-6. Submit only when the user has authorized execution. Capture the Job ID returned by `sbatch`.
+6. Enforce the privacy directives in every generated batch script: exactly `#SBATCH --job-name=wcl`; no software, project, system, or workload name in the Slurm job name. Use only generic Slurm log basenames such as `wcl-%j.out` and `wcl-%j.err`, stored under the private `wcl/hpc/logs/` directory. Do not put workload names in scheduler-visible output/error paths. Set `umask 077` before creating files. Refuse submission if a script contains a different `--job-name` or exposes workload-specific names in scheduler-visible directives.
+7. Submit only when the user has authorized execution. Capture the Job ID returned by `sbatch`.
 
 The current verified account profile is `newbscc-a` / QoS `normal`. Do not run `sacctmgr` on every submission. Refresh it only during initial setup, after an account/QoS/partition change, or when Slurm reports an association or permission error.
 
@@ -167,6 +169,13 @@ Default local destination is the directory containing the primary local applicat
 3. Use SCP for an explicit file list and verify SHA-256 locally.
 4. Never overwrite an existing local file silently. Compare hashes and preserve any differing file under a collision-safe Job-ID suffix.
 
+## SSH lifecycle
+
+- This Skill uses Windows OpenSSH directly through the dedicated `config_bscc_a`; a normal completed SSH command/session does not require a VS Code Server cleanup command.
+- If the user explicitly uses VS Code Remote-SSH to open the BSCC-A host, remind them to run VS Code's `Remote-SSH: Kill VS Code Server on Host...` after their VS Code remote work is finished.
+- Killing the VS Code Server does not cancel Slurm jobs. Never use broad process-kill commands to clean up SSH sessions.
+- Never kill or cancel Slurm jobs as part of SSH cleanup.
+
 ## Safety boundaries
 
 - Read-only status queries and bounded log inspection are autonomous.
@@ -176,6 +185,9 @@ Default local destination is the directory containing the primary local applicat
 - Do not run substantial calculations or unrestricted compilation on login nodes. Login-node compilation is limited to at most two processes; actual calculations must use Slurm.
 - Do not assume GPU support from a partition or device listing.
 - Never expose private keys, passphrases, access tokens, or unrelated users' data.
+- Slurm job names are a privacy invariant: every new job must use exactly `--job-name=wcl`; never append a task, software, project, or system identifier.
+- A generic job name does not hide username, partition, resource request, elapsed time, or other scheduler metadata. Protect file contents with filesystem permissions; do not describe dot-prefixed names as access control.
+- New remote operational directories must be visible (not dot-prefixed) and live under `/public1/home/sc50837/wcl/hpc/`.
 
 ## Current validation boundary
 
