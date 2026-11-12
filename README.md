@@ -70,26 +70,30 @@ The gateway assigns login nodes dynamically. Never hard-code ln23/ln24/ln25 or a
 
 All BSCC-A files managed by this project must remain under `/public1/home/sc50837/wcl`. This includes staged inputs, scratch, logs, results, temporary files, and metadata. Do not place project files directly under `/public1/home/sc50837` or outside `wcl`.
 
-## Live environment evidence (2026-11-11)
+## Live environment and smoke-test evidence (2026-11-12)
 
-- Slurm: 23.11.8.
-- Account association: `newbscc-a`; QoS: `normal`.
-- Inspected partitions `amd_test`, `amd_256`, `MS1`, and `MS2`: state UP; ACL fields allow ALL accounts and ALL QoS; all reported `Default=NO`.
-- `amd_test`: 30-minute maximum wall time; current availability must be checked before submission.
-- Modules initialization observed: `/public1/soft/modules/module.sh`.
-- CP2K modules 2025.2, 2025.1 and 9.1 all load successfully; their `cp2k.psmp --version` commands return exit code 0, and `ldd` reports no missing shared libraries.
-- CP2K 2025.2 is the first single-node smoke-test candidate: GCC 12.2.0, Open MPI 4.1.5, PLUMED2 compile flag.
+- Slurm 23.11.8; verified account association `newbscc-a` / QoS `normal`.
+- Inspected `amd_test`, `amd_256`, `MS1`, and `MS2`; their reported ACLs allowed all accounts/QoS and each reported `Default=NO`. These are timestamped observations, not a permanent service guarantee.
+- Modules initialization for the verified `/public1` workspace: `/public1/soft/modules/module.sh`.
+- CP2K 2025.1 and 2025.2 each completed a minimal H2 PBE calculation in a one-node, 64-task Slurm allocation (Jobs 12476272 and 12476273).
+- Gaussian 16 (Job 12476275), LAMMPS (Job 12476277), and ORCA 5.0.1 (Job 12476278) passed minimal Slurm calculations.
+- Quantum ESPRESSO (Job 12476280) passed a runtime/help check only; no pseudopotential or SCF calculation was supplied.
+- GROMACS 2022.2 subsequently passed module, executable, version, and shared-library checks; full MD smoke remains untested.
+- Standalone PLUMED 2.5.4 uses `plumed info --version`; the corrected Slurm smoke remains untested.
+- DeePMD's public r0.11 module did not provide a usable Python 3 path for the attempted import. Private account-level setup is deferred until needed.
 
-Job 12475257 was submitted on 2026-11-12 but failed in shared shell initialization before applications ran: eight tests hit the Modules PAMENV unbound-variable error caused by set -u, while Gaussian's profile hit an unset g16root. This is a test-harness failure, not evidence that the applications are unavailable. The old job logs are preserved. A corrected fan-out suite is now prepared in tests/batch/software-batch-v2/: one small dispatcher submits one independent sub.sh per application directory. All files, scratch, logs, and results remain below wcl/.hpc/software-batch-v2/. The v2 suite has not yet been submitted.
+The v1 Job 12475257 failures were caused by the smoke-test harness (`set -u` vs. unset Modules `PAMENV`, plus Gaussian `g16root` setup), not nine proven application failures. The corrected v2 suite was uploaded, SHA-256 verified, syntax-checked, and submitted once. Its complete job matrix is in `tests/batch/software-batch-v2/README.md`. Do not rerun its dispatcher or overwrite its remote records.
 
 ## Workflow and safety defaults
 
 - Resolve the active local project root; do not hard-code a previous project's path.
-- Do not invent a remote project directory or scheduler account.
-- Use SSH/SCP only through the dedicated config; upload only inventoried inputs and verify SHA-256 on both sides.
+- Keep every created/uploaded/executed/retained BSCC-A project artifact under `/public1/home/sc50837/wcl`.
+- Use SSH/SCP only through the dedicated `config_bscc_a`; upload only inventoried inputs and verify SHA-256 on both sides.
 - Run calculations through Slurm, never directly on login nodes.
 - A scientific application PASS requires scheduler COMPLETED/0:0, its normal-termination marker, and expected output artifacts.
-- Module load, version-banner execution, compute-node execution and production validation are separate evidence levels.
+- Module load, version-banner execution, compute-node execution, single-node smoke, and production validation are distinct evidence levels.
+- **Repeat submissions use a fast preflight:** validate the `wcl` target, check only the requested partition's live state/time limit, verify the current input and resource/script, and reuse the recorded software profile. Do not repeat full-node inventory, `sacctmgr`, quota scans, broad `module avail/show`, or `ldd` for unchanged configurations.
+- Run deeper checks only when a new cluster/account/partition/software version is introduced or the relevant step fails.
 - Use only matching successful production runs for resource advice; smoke tests are excluded.
 - Retrieve selected results beside the primary local application input. Do not create a new local results folder or overwrite an existing file silently.
 - Never delete remote data, cancel jobs, change SSH settings, or submit work without authorization.
@@ -106,9 +110,12 @@ These do not connect to BSCC or submit Slurm jobs. Their presence is not a claim
 
 ## Validation status
 
-SSH public-key login, live account/QoS association, inspected partition policy, and CP2K module/version checks were confirmed from owner-supplied output on 2026-11-11.
-
-SCP round-trip and CP2K execution in a Slurm compute allocation are still pending. GitHub Actions workflow availability is separate from cluster validation. See the detailed references under `.agents/skills/bscc-a-hpc-workflow/references/`.
+- SSH public-key login, live account/QoS association, inspected partition policy, and version/module checks are confirmed.
+- The v2 bundle upload was verified with SHA-256 on the cluster, and all 11 shell scripts passed remote `bash -n`.
+- CP2K 2025.1/2025.2, Gaussian 16, LAMMPS, and ORCA 5.0.1 passed minimal Slurm calculation tests. QE passed runtime-only validation.
+- SCP upload is verified; a separate SCP download round-trip has not yet been recorded.
+- Multi-node MPI, production-scale performance, PLUMED-enabled CP2K behavior, GROMACS MD smoke, corrected PLUMED Slurm smoke, and DeePMD account environment remain unvalidated/deferred.
+- GitHub reports no status checks or workflow runs for the latest previously inspected commit. The earlier workflow attempt (run 43149927072) failed at the workflow structure stage with an empty `jobs.steps` definition and did not execute repository tests. Local helper unit tests should therefore be run in the user's local checkout during this deployment test.
 
 ## Scope
 
