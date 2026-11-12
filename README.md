@@ -115,7 +115,7 @@ These do not connect to BSCC or submit Slurm jobs. Their presence is not a claim
 - CP2K 2025.1/2025.2, Gaussian 16, LAMMPS, and ORCA 5.0.1 passed minimal Slurm calculation tests. QE passed runtime-only validation.
 - SCP upload is verified; a separate SCP download round-trip has not yet been recorded.
 - Multi-node MPI, production-scale performance, PLUMED-enabled CP2K behavior, GROMACS MD smoke, corrected PLUMED Slurm smoke, and DeePMD account environment remain unvalidated/deferred.
-- GitHub reports no status checks or workflow runs for the latest previously inspected commit. The earlier workflow attempt (run 43149927072) failed at the workflow structure stage with an empty `jobs.steps` definition and did not execute repository tests. Local helper unit tests should therefore be run in the user's local checkout during this deployment test.
+- GitHub has not reported a successful hosted test run for the closeout changes. The earlier Actions attempt (run 43149927072) failed at the workflow-structure stage with an empty `jobs.steps` definition and did not execute repository tests. Run any local helper unit tests available in the checkout during deployment; do not treat the absent hosted status as a pass.
 
 ## Scope
 
