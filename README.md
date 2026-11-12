@@ -66,9 +66,27 @@ $SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
 
 The gateway assigns login nodes dynamically. Never hard-code ln23/ln24/ln25 or an internal login-node address. The dedicated config keeps this connection isolated from other SSH services such as UCAS.
 
-## Mandatory remote workspace boundary
+## Mandatory remote workspace boundary and privacy defaults
 
 All BSCC-A files managed by this project must remain under `/public1/home/sc50837/wcl`. This includes staged inputs, scratch, logs, results, temporary files, and metadata. Do not place project files directly under `/public1/home/sc50837` or outside `wcl`.
+
+New operational files use visible (non-dot-prefixed) directories:
+
+~~~text
+/public1/home/sc50837/wcl/
+└── hpc/
+    ├── jobs/
+    ├── logs/
+    ├── records/
+    ├── inputs/
+    ├── outputs/
+    ├── cache/
+    └── tmp/
+~~~
+
+Do not create new hidden directories under `wcl`. The existing `.hpc` tree contains historical files and is not a temporary directory; preserve it until its contents and active-job references have been checked and a separate migration is approved. Do not move or delete it as part of installing this Skill update.
+
+Every new Slurm batch script must use exactly `#SBATCH --job-name=wcl`. Do not include a software, project, chemical/system, method, or workload identifier in the Slurm job name or scheduler-visible log paths. Use generic log names such as `wcl-%j.out` and `wcl-%j.err` under `wcl/hpc/logs/`. Before creating new files, use `umask 077`; new private directories should be mode 700 and ordinary files mode 600. Do not recursively chmod existing trees. A generic job name does not hide the account, partition, resource request, elapsed time, or other scheduler metadata.
 
 ## Live environment and smoke-test evidence (2026-11-12)
 
@@ -92,7 +110,8 @@ The v1 Job 12475257 failures were caused by the smoke-test harness (`set -u` vs.
 - Run calculations through Slurm, never directly on login nodes.
 - A scientific application PASS requires scheduler COMPLETED/0:0, its normal-termination marker, and expected output artifacts.
 - Module load, version-banner execution, compute-node execution, single-node smoke, and production validation are distinct evidence levels.
-- **Repeat submissions use a fast preflight:** validate the `wcl` target, check only the requested partition's live state/time limit, verify the current input and resource/script, and reuse the recorded software profile. Do not repeat full-node inventory, `sacctmgr`, quota scans, broad `module avail/show`, or `ldd` for unchanged configurations.
+- **Repeat submissions use a fast preflight:** validate the `wcl` target, check only the requested partition's live state/time limit, verify the current input and resource/script, and reuse the recorded software profile. Evaluate `amd_256` first; use `amd_test` only when the task fits its 30-minute limit and the preferred partition is unsuitable/unavailable or explicitly requested. Do not repeat full-node inventory, `sacctmgr`, quota scans, broad `module avail/show`, or `ldd` for unchanged configurations.
+- **SSH lifecycle:** direct Windows OpenSSH sessions need no VS Code Server cleanup after normal exit. If VS Code Remote-SSH was used, run `Remote-SSH: Kill VS Code Server on Host...` after finishing; this does not cancel Slurm jobs. Never use broad process-kill commands for cleanup.
 - Run deeper checks only when a new cluster/account/partition/software version is introduced or the relevant step fails.
 - Use only matching successful production runs for resource advice; smoke tests are excluded.
 - Retrieve selected results beside the primary local application input. Do not create a new local results folder or overwrite an existing file silently.
