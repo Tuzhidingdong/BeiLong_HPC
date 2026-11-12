@@ -96,7 +96,7 @@ The earlier quota observation for the home directory was 333.9G used out of a 46
 
 For ordinary repeat submissions, use the fast-path checks above and the already verified software profile. Run the full first-use checklist only for a new account/partition/software profile or when a targeted refresh trigger occurs.
 
-Always determine nodes, tasks, CPUs per task, memory, wall time, and accelerator requests from the current input and applicable policy. Build the script in a unique calculation directory, inspect it, upload only explicit files, verify SHA-256 locally and remotely, and preserve all existing data.
+Always determine nodes, tasks, CPUs per task, memory, wall time, and accelerator requests from the current input and applicable policy. Build the script in a unique calculation directory with an opaque, non-descriptive run ID under `wcl/hpc/jobs/`; do not use project/system/workload names in the scheduler-visible working directory. Inspect it, upload only explicit files, verify SHA-256 locally and remotely, and preserve all existing data.
 
 ### Mandatory Slurm job-name privacy rule
 
@@ -113,7 +113,7 @@ No software name, project name, chemical formula, system size, method, workload 
 #SBATCH --error=/public1/home/sc50837/wcl/hpc/logs/wcl-%j.err
 ~~~
 
-Store detailed task identity only in private files below `wcl`, keyed by Job ID. Do not include task identity in scheduler-visible filenames or command-line job-name overrides. Before submission, inspect the final script and refuse if any `--job-name` differs from `wcl` or if scheduler-visible directives expose the workload identity.
+Store detailed task identity only in private files below `wcl`, keyed by Job ID. Use an opaque run-ID directory below `wcl/hpc/jobs/` as the job working directory because scheduler details may expose that path. Do not include task identity in scheduler-visible filenames, working-directory paths, or command-line job-name overrides. Set `umask 077` in the shell invoking `sbatch` and again in the batch script. Ensure `wcl/hpc/logs/` exists with mode 700 before submission. Before submission, inspect the final script and refuse if any `--job-name` differs from `wcl` or if scheduler-visible directives expose the workload identity.
 
 A generic Slurm job name does not conceal the account name, partition, requested resources, elapsed time, or other metadata shown by the scheduler. Protect input, log, and record files with filesystem permissions; do not rely on hidden directories.
 
