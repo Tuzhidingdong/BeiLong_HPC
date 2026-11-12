@@ -200,21 +200,3 @@ The corrected v2 fan-out suite was uploaded, SHA-256 verified, syntax-checked, a
 - CP2K multi-node MPI, production-scale performance, and PLUMED-enabled CP2K input behavior remain unvalidated.
 
 The original v2 GROMACS and PLUMED FAIL markers identify a module/command selection problem; they are not application smoke PASS results. Never promote a runtime check to a scientific Slurm smoke PASS, or a smoke PASS to production validation.
-
-
-All BSCC-A project artifacts and test runs are constrained to `/public1/home/sc50837/wcl`. Job 12475257 on 2026-11-12 failed before application execution because set -u made Modules abort on unset PAMENV; Gaussian also needs g16root set before its profile is sourced. Do not treat that run's nine FAIL records as application failures. The corrected fan-out suite is tests/batch/software-batch-v2/: submit-all.sh loops through sibling software directories and runs sbatch sub.sh once per application. Every child job is independent; CP2K preserves the known one-node/64-task layout, while small tests request one task and explicit memory. All remote artifacts remain beneath /public1/home/sc50837/wcl/.hpc/software-batch-v2/. V2 is prepared but has not yet been submitted.
-
-Confirmed by owner-supplied live output on 2026-11-11:
-- Dedicated Windows OpenSSH public-key authentication.
-- Live Slurm version, user account association, and QoS.
-- The inspected partition ACLs, state, and reported limits for `amd_test`, `amd_256`, `MS1`, and `MS2`.
-- CP2K 2025.2, 2025.1, and 9.1 modules load; each corresponding `cp2k.psmp --version` exits 0; `ldd` reports no missing libraries for these executables.
-
-Not yet validated:
-- SCP upload/download round-trip with checksums.
-- CP2K execution inside a Slurm compute allocation.
-- CP2K H2 input completion and normal-termination marker.
-- PLUMED-enabled CP2K input execution.
-- MPI across multiple nodes and production performance.
-
-Never promote version-banner checks to a Slurm application PASS. Update this section only when the corresponding evidence (script/input hashes, Job ID, scheduler state, exit code, output marker) has been captured.
