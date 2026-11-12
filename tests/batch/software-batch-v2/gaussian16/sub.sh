@@ -21,7 +21,8 @@ if [ ! -x "$G16_BIN" ]; then
 fi
 
 G16_HOME=$(dirname "$G16_BIN")
-g16root="$G16_HOME"
+# Gaussian expects g16root to be the parent of the g16 installation directory.
+g16root=$(dirname "$G16_HOME")
 export g16root
 PROFILE="$G16_HOME/bsd/g16.profile"
 if [ -r "$PROFILE" ]; then

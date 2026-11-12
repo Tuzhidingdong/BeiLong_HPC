@@ -100,7 +100,7 @@ $ManifestLines = foreach ($File in (Get-ChildItem -LiteralPath $LocalBundle -Fil
     $FileHash = (Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256).Hash.ToLower()
     "$FileHash  $Relative"
 }
-$ManifestLines | Set-Content -LiteralPath $ManifestPath -Encoding ascii
+[System.IO.File]::WriteAllText($ManifestPath, (($ManifestLines -join "`n") + "`n"), [System.Text.Encoding]::ASCII)
 
 & $ScpExe -F $SshConfig $ManifestPath "bscc-a:$RemoteBundle/SHA256SUMS"
 if ($LASTEXITCODE -ne 0) { throw "Manifest upload failed." }
