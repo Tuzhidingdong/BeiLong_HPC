@@ -76,6 +76,7 @@ New operational files use visible (non-dot-prefixed) directories:
 /public1/home/sc50837/wcl/
 └── hpc/
     ├── jobs/
+    │   └── <opaque-run-id>/
     ├── logs/
     ├── records/
     ├── inputs/
@@ -86,7 +87,7 @@ New operational files use visible (non-dot-prefixed) directories:
 
 Do not create new hidden directories under `wcl`. The existing `.hpc` tree contains historical files and is not a temporary directory; preserve it until its contents and active-job references have been checked and a separate migration is approved. Do not move or delete it as part of installing this Skill update.
 
-Every new Slurm batch script must use exactly `#SBATCH --job-name=wcl`. Do not include a software, project, chemical/system, method, or workload identifier in the Slurm job name or scheduler-visible log paths. Use generic log names such as `wcl-%j.out` and `wcl-%j.err` under `wcl/hpc/logs/`. Before creating new files, use `umask 077`; new private directories should be mode 700 and ordinary files mode 600. Do not recursively chmod existing trees. A generic job name does not hide the account, partition, resource request, elapsed time, or other scheduler metadata.
+Every new Slurm batch script must use exactly `#SBATCH --job-name=wcl`. Do not include a software, project, chemical/system, method, or workload identifier in the Slurm job name or scheduler-visible log paths. Use generic log names such as `wcl-%j.out` and `wcl-%j.err` under `wcl/hpc/logs/`. Use an opaque, non-descriptive run-ID directory for the Slurm working directory because scheduler details may expose it. Set `umask 077` in the submitting shell before `sbatch` and again in the batch script; ensure `hpc/logs/` exists with mode 700 before submission. New private directories should be mode 700 and ordinary files mode 600. Do not recursively chmod existing trees. A generic job name does not hide the account, partition, resource request, elapsed time, or other scheduler metadata.
 
 ## Live environment and smoke-test evidence (2026-11-12)
 
