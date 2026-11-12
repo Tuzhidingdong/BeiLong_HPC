@@ -9,18 +9,18 @@ After sbatch returns a real Job ID, create a local record from the active projec
 ~~~powershell
 $Python = (Get-Command python -ErrorAction Stop).Source
 $Skill = ".agents\skills\bscc-a-hpc-workflow"
-& $Python "$Skill\scripts\bscc_a_job_record.py" create --project-root "." --job-id 123456 --software CP2K --module "EXACT_MODULE_FROM_LIVE_DISCOVERY" --purpose production --workload-class "cp2k-water-64-aimd" --primary-input "input\H2O-64.inp" --input "input\BASIS_MOLOPT" --script "input\job.slurm" --remote-dir "/public1/home/sc50837/projects/APPROVED_PROJECT/jobs/123456" --partition "amd_512" --nodes 1 --ntasks 8 --cpus-per-task 1 --mem 32G --time 02:00:00
+& $Python "$Skill\scripts\bscc_a_job_record.py" create --project-root "." --job-id 123456 --software CP2K --module "EXACT_MODULE_FROM_LIVE_DISCOVERY" --purpose production --workload-class "cp2k-water-64-aimd" --primary-input "input\H2O-64.inp" --input "input\BASIS_MOLOPT" --script "input\job.slurm" --remote-dir "/public1/home/sc50837/wcl/projects/APPROVED_PROJECT/jobs/123456" --partition "amd_256" --nodes 1 --ntasks 8 --cpus-per-task 1 --mem 32G --time 02:00:00
 ~~~
 
-Use the actual active workspace root, exact local input and script paths, remote calculation directory, software module, and resources. Do not copy the illustrative module, directory, partition, or resource values above. For an unknown account association, leave account unset; never fill it with the UCAS account.
+Use the actual active workspace root, exact local input and script paths, remote calculation directory, software module, and resources. Do not copy the illustrative module, directory, partition, or resource values above. The example's remote directory is intentionally under `/public1/home/sc50837/wcl`; all new remote operational directories must use visible names. Every batch script must set `#SBATCH --job-name=wcl` exactly, use generic log names under `wcl/hpc/logs/`, and apply `umask 077` before creating files. For an unknown account association, leave account unset; never fill it with the UCAS account.
 
-The helper hashes only explicitly named regular files. It stores records at:
+The helper hashes only explicitly named regular files. Its records are local operational metadata, not scheduler-visible names. Keep detailed software, project, workload-class, and purpose labels in these private local records and in permission-protected files under the remote `wcl` workspace; never put them in Slurm `--job-name`, stdout/stderr paths, or other scheduler-visible directives. It stores records at:
 
 ~~~text
 <project-root>/.agents/skills/bscc-a-hpc-workflow/.hpc/job-records/
 ~~~
 
-The nested .gitignore keeps local absolute paths and operational metadata out of Git. Records include primary input and dependency hashes, script hash, project and remote paths, requested resources, scheduler state, application marker, and selected result hashes.
+The nested .gitignore keeps local absolute paths and operational metadata out of Git. This local `.hpc/job-records` path is separate from the remote BSCC-A directory layout and is not being renamed by the remote `.hpc` → `hpc` policy. Records include primary input and dependency hashes, script hash, project and remote paths, requested resources, scheduler state, application marker, and selected result hashes.
 
 Purpose defaults to smoke. Set production explicitly only for real scientific calculations. Use a meaningful, repeatable workload-class label that distinguishes system size and calculation type; do not mix unrelated workloads under labels such as just CP2K.
 
