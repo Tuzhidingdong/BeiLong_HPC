@@ -1,4 +1,4 @@
-# BSCC-A software tests: fan-out Slurm submission (v2)
+# BSCC-A software tests: fan-out Slurm submission (v2, historical run)
 
 ## Why this replaces the previous runner
 
@@ -25,6 +25,28 @@ The entire remote bundle, generated files, scratch, logs, and outputs stay below
 ~~~
 
 No project file is created beside wcl. The previous v1 directory and Job 12475257 logs are retained unchanged for diagnosis.
+
+## Recorded execution (2026-11-12)
+
+This bundle was uploaded once, SHA-256 verified, passed remote `bash -n` checks for all 11 scripts, and submitted once. The run produced these nine jobs:
+
+| Software | Job ID | Slurm state | Exit | App marker / interpretation |
+|---|---:|---|---|---|
+| CP2K 2025.1 | 12476272 | COMPLETED | 0:0 | PASS; H2 calculation completed |
+| CP2K 2025.2 | 12476273 | COMPLETED | 0:0 | PASS; H2 calculation completed |
+| DeePMD import | 12476274 | FAILED | 1:0 | FAIL; module loaded but its configured Python 3 interpreter was absent |
+| Gaussian 16 | 12476275 | COMPLETED | 0:0 | PASS; normal termination |
+| GROMACS | 12476276 | FAILED | 127:0 | FAIL; selected 2019.4 module had an unresolved FFTW shared library |
+| LAMMPS | 12476277 | COMPLETED | 0:0 | PASS; LJ run and data output completed |
+| ORCA 5.0.1 | 12476278 | COMPLETED | 0:0 | PASS; normal termination |
+| PLUMED 2.5.4 | 12476279 | FAILED | 1:0 | FAIL; `plumed --version` is not a valid option |
+| Quantum ESPRESSO | 12476280 | COMPLETED | 0:0 | PASS; help/runtime check only, no SCF calculation |
+
+Follow-up evidence: `gromacs/2022.2-oneAPI.2022.1` loads, its `gmx_mpi` executable has no missing shared libraries, and `gmx_mpi --version` succeeds. For PLUMED, `plumed info --version` is the valid command and returns 2.5. These follow-up checks do not retroactively convert the original Slurm jobs into PASS, and neither a full GROMACS MD nor corrected PLUMED Slurm smoke has yet been recorded.
+
+The DeePMD administrator confirmed there is no public module for the needed setup; a private account-level environment is deferred until the user needs it.
+
+**Do not rerun this bundle.** The remote submission lock, `submission.tsv`, logs and outputs are historical records. Keep this v2 directory unchanged on BSCC-A.
 
 ## Job matrix
 
