@@ -119,13 +119,13 @@ The standalone bscc_a_log_tail.sh helper can also be staged like the diagnosis h
 
 ## 6. Operational loop
 
-1. Inspect the primary input and exact dependencies locally.
-2. Discover current BSCC account/partition policy and inspect the application module.
+1. Inspect the primary input and only its referenced dependencies locally.
+2. Reuse the verified account/QoS and software profile. For an ordinary repeat submission, query only the selected partition's availability/time limit and verify the target path; do not repeat `sacctmgr`, full-node inventory, quota scans, `module avail/show`, or `ldd`.
 3. Consult matching successful production history if it exists; otherwise prepare a transparent resource preview without inventing values.
 4. Stage a unique remote directory, normalize the staged batch script, upload only selected files, and verify SHA-256.
 5. Submit only when requested and when inputs, path, module, and resource request are resolved.
 6. Create the local job record after sbatch returns a Job ID.
 7. Monitor scheduler state and logs with bounded queries.
-8. Diagnose failures before changing resources or retrying.
+8. Diagnose failures before changing resources or retrying. Refresh only the layer implicated by the error; run full discovery only after a material environment/account/partition change.
 9. Retrieve only selected outputs to the primary local input directory, preserving existing files.
 10. Record application outcome and result hashes.
