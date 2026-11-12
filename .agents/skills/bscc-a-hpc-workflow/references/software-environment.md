@@ -28,7 +28,7 @@ type module
 
 ## Observed module and application validation (2026-11-11)
 
-The following checks were performed by the project owner on a live BSCC-A login session. They distinguish module presence, module loading, executable version execution, and a real Slurm calculation. **No CP2K calculation has yet been run in a compute allocation.**
+The module/build observations below were collected on live BSCC-A sessions. The subsequent v2 Slurm run (2026-11-12) additionally completed minimal single-node calculations for CP2K 2025.1 and 2025.2. Keep module/version evidence distinct from application-level smoke evidence and production validation.
 
 ### CP2K 2025.2 — first smoke-test candidate
 
@@ -91,17 +91,29 @@ Use explicit status levels for every application:
 4. **Slurm smoke passes** — a representative minimal input runs inside an allocated compute job; scheduler state is COMPLETED with exit code 0:0; application output contains its normal-termination marker and expected result.
 5. **Production profile validated** — representative workload, scale, MPI/OpenMP layout, data dependencies, and resource usage have been tested. Do not infer this from a tiny smoke test.
 
-Never promote a lower level into a higher one. The CP2K builds listed above currently reach level 3 only.
+Never promote a lower level into a higher one. CP2K 2025.1 and 2025.2 reached level 4 for their minimal one-node H2 smoke inputs; CP2K 9.1 has module/version evidence only (level 3). No multi-node or production-scale profile has been validated.
 
-## Consolidated software smoke matrix
+## Consolidated software validation matrix (2026-11-12)
 
-The v2 suite is stored in ../../../../tests/batch/software-batch-v2/. It follows the user's established pattern: one top-level shell loops through sibling software directories and executes sbatch sub.sh; each application is therefore a separate Slurm job with an isolated Modules environment and its own resource request/logs. The dispatcher itself only submits jobs and performs no calculation on the login node.
+The historical v2 suite is stored in ../../../../tests/batch/software-batch-v2/. It submitted nine independent Slurm jobs under `/public1/home/sc50837/wcl/.hpc/software-batch-v2/`. The exact Job IDs, scheduler states, exit codes, markers, and follow-up findings are recorded in its README. Do not rerun that submission dispatcher.
 
-The suite covers CP2K 2025.1 and 2025.2 (each one node, 64 tasks, explicit 16 GB), ORCA 5.0.1, the newest loadable LAMMPS and GROMACS modules, QE runtime/help, DeePMD import, standalone PLUMED CLI, and Gaussian 16. Small serial tests request one task with explicit memory. All inputs, scratch, logs, and outputs stay below /public1/home/sc50837/wcl/.hpc/software-batch-v2/.
+| Software | Evidence | Current status |
+|---|---|---|
+| CP2K 2025.1 | H2 PBE calculation; Job 12476272, COMPLETED/0:0, normal-termination and energy markers | Slurm smoke PASS (single node) |
+| CP2K 2025.2 | H2 PBE calculation; Job 12476273, COMPLETED/0:0, normal-termination and energy markers | Slurm smoke PASS (single node) |
+| ORCA 5.0.1 | H2 HF/STO-3G; Job 12476278, COMPLETED/0:0, normal-termination marker | Slurm smoke PASS |
+| LAMMPS | 256-atom LJ, 10 steps; Job 12476277, COMPLETED/0:0, log/data markers | Slurm smoke PASS |
+| Gaussian 16 | H2 HF/STO-3G; Job 12476275, COMPLETED/0:0, normal-termination marker | Slurm smoke PASS |
+| Quantum ESPRESSO | Job 12476280, executable help/runtime check | Runtime only; no pseudopotential/SCF input |
+| GROMACS | Original Job 12476276 failed (127:0) with an unsuitable 2019.4 PLUMED module. Module `gromacs/2022.2-oneAPI.2022.1`, `gmx_mpi --version`, and shared-library check subsequently passed | Runtime verified; MD smoke not yet passed |
+| Standalone PLUMED 2.5.4 | Original Job 12476279 used unsupported `plumed --version`. Correct command `plumed info --version` returns 2.5 | CLI invocation verified; corrected Slurm smoke not yet recorded |
+| DeePMD-kit | Job 12476274 failed because the public module's configured Python path did not provide Python 3; shell resolved to system Python 2.7.5 and `import deepmd` failed | Deferred; configure a private account-level environment when needed |
 
-Do not use set -u in BSCC job scripts. The site Modules initialization references optional PAMENV, so nounset mode aborts module setup. Gaussian additionally requires g16root to be set before sourcing bsd/g16.profile. Those two issues caused the nine apparent failures in v1 Job 12475257 before application execution; those records are not evidence of application failures.
+Do not use `set -u` in BSCC job scripts. The site Modules initialization references optional PAMENV, so nounset mode aborts module setup. Gaussian additionally requires `g16root` to be set before sourcing `bsd/g16.profile`.
 
-Each child must report SMOKE_RESULT=PASS or SKIP/FAIL, and real calculations additionally need their application normal-termination marker and output artifact. Slurm must report COMPLETED with exit code 0:0. QE remains runtime-only until a pseudopotential is supplied; DeePMD remains import-only until a model is supplied. The v2 suite is prepared but has not yet been run.
+A PASS requires both scheduler COMPLETED/0:0 and the application's own normal-termination marker plus expected output artifact. QE's result is runtime-only. The GROMACS and PLUMED v2 FAIL markers identify test-command/module-selection problems; they are not application smoke PASS results. DeePMD is deliberately excluded from a future shared smoke batch until its user-managed environment is configured.
+
+For future batch re-validation, avoid one scheduler allocation per small serial program on `amd_256`: the observed `select/linear` + `OverSubscribe=NO` policy accounted one-task jobs as 64 CPUs. Use two separate 64-task allocations for the two CP2K tests and one shared one-node allocation for independent, sequential serial checks. Each serial test must run in its own subprocess/directory with its own module environment, log, and PASS/FAIL/SKIP result. This three-allocation plan is a recommendation; it has not yet been run.
 
 ## Module discovery
 
