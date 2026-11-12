@@ -347,7 +347,8 @@ test_gromacs() {
     "$GMX_BIN" grompp -f "$INPUT_DIR/argon.mdp" -c "$INPUT_DIR/argon.gro" -p "$INPUT_DIR/argon.top" -o argon.tpr > grompp.log 2>&1 || return 1
     "$GMX_BIN" mdrun -deffnm argon -ntmpi 1 -ntomp 1 > mdrun.log 2>&1 || return 1
     [ -s argon.gro ] || return 1
-    grep -q "Finished mdrun" mdrun.log || return 1
+    [ -s argon.log ] || return 1
+    grep -q "Finished mdrun" argon.log || return 1
 }
 
 test_qe() {
