@@ -62,7 +62,7 @@ The DeePMD administrator confirmed there is no public module for the needed setu
 | plumed | plumed/2.5.4-intel17-cjj; standalone CLI version | 1 task, 1 GB, 5 min |
 | gaussian16 | Existing Gaussian 16; H2 HF/STO-3G | 1 task, 2 GB, 10 min |
 
-The two CP2K runs deliberately preserve the known 64-task, one-node layout. Other tests are small serial checks and do not reserve 64 CPUs. Memory is explicitly requested for every child job; the v1 job inherited a 240455M request and this package avoids that implicit request.
+The two CP2K runs deliberately preserve the known 64-task, one-node layout. The other tests requested one task, but the observed `select/linear` plus `OverSubscribe=NO` policy accounted each one-task job as a 64-CPU node allocation. This made the nine-job fan-out more expensive than necessary. Memory is explicitly requested for every child job; the v1 job inherited a 240455M request and this package avoids that implicit request.
 
 QE is runtime-only because no pseudopotential has been supplied. DeePMD is import/runtime-only because no model has been supplied. Neither is reported as a production calculation test. The standalone PLUMED CLI test is separate from CP2K's compiled PLUMED2 support.
 
@@ -75,7 +75,7 @@ QE is runtime-only because no pseudopotential has been supplied. DeePMD is impor
 - A missing optional module/executable prints SMOKE_RESULT=SKIP and exits 0. A real test error fails only its own job and prints SMOKE_RESULT=FAIL.
 - Each real calculation must emit its application normal-termination marker and output artifact. Slurm COMPLETED by itself is not enough.
 
-## Synchronize and upload from Windows PowerShell
+## Historical deployment procedure (reference only; do not repeat)
 
 First synchronize this repository:
 
@@ -151,7 +151,7 @@ $SyntaxCheck | & $SshExe -F $SshConfig -o BatchMode=yes bscc-a bash -s
 if ($LASTEXITCODE -ne 0) { throw "Remote syntax check or script count failed." }
 ~~~
 
-## Inspect and submit all child jobs once
+## Historical submission procedure (already completed; do not repeat)
 
 Check current queue and partition status immediately before dispatch:
 
@@ -175,7 +175,7 @@ squeue -u sc50837
 
 Do not rerun the dispatcher after an ambiguous or partial response.
 
-## Collect outcomes
+## Historical result collection procedure
 
 The submission table records one Job ID per software. Use the included collector:
 
