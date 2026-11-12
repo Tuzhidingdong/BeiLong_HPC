@@ -95,7 +95,7 @@ Never promote a lower level into a higher one. CP2K 2025.1 and 2025.2 reached le
 
 ## Consolidated software validation matrix (2026-11-12)
 
-The historical v2 suite is stored in ../../../../tests/batch/software-batch-v2/. It submitted nine independent Slurm jobs under `/public1/home/sc50837/wcl/.hpc/software-batch-v2/`. The exact Job IDs, scheduler states, exit codes, markers, and follow-up findings are recorded in its README. Do not rerun that submission dispatcher.
+The historical v2 suite is stored in ../../../../tests/batch/software-batch-v2/. It submitted nine independent Slurm jobs under the historical `/public1/home/sc50837/wcl/.hpc/software-batch-v2/` directory. Preserve that location as an immutable historical record; do not use it for new jobs or rerun that submission dispatcher. New operational files use the visible `/public1/home/sc50837/wcl/hpc/` tree and the fixed Slurm job name `wcl`.
 
 | Software | Evidence | Current status |
 |---|---|---|
