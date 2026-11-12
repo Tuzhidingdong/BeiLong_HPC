@@ -20,34 +20,49 @@ The project owner observed the following through live Slurm commands:
 
 The earlier `sinfo` snapshot showed 64 CPUs allocated and 192 idle in `amd_test`; `amd_256`, `MS1`, and `MS2` were heavily allocated at that moment. These are time-sensitive observations, not a reservation or a current capacity guarantee.
 
-**Operational choice:** the user supplied a previously successful CP2K script using amd_256, one node, and 64 tasks. The v2 software validation package follows the user's directory-dispatch design: a login-node shell loops through sibling directories and invokes sbatch sub.sh; each application runs as an independent Slurm job. The two CP2K checks preserve one node and 64 tasks with an explicit 16 GB request. Small serial checks request one task and explicit memory. The dispatcher itself performs no calculations. Re-query sinfo, squeue, and partition policy immediately before dispatch.
+A later allocation-policy inspection found `SelectType=select/linear` and `OverSubscribe=NO` on the inspected partitions. On `amd_256`, even a one-task job was accounted as 64 allocated CPUs (one full node). Treat this as observed scheduler behavior, not a guarantee for every partition or future configuration.
+
+**Operational choice:** the two CP2K validation jobs correctly retained one node and 64 tasks. The v2 fan-out gave each small serial test a separate job; that is safe but wasteful under the observed full-node allocation policy. Any future batch re-validation should keep the two CP2K version tests as separate one-node jobs and place small serial checks in one sequential Slurm allocation, with separate subprocesses, directories, logs, and case-level PASS/FAIL/SKIP markers. Do not resubmit the historical v2 bundle.
 
 ## Mandatory remote workspace boundary
 
 The user's only permitted BSCC-A project workspace is `/public1/home/sc50837/wcl`. All uploaded files, generated inputs, Slurm scripts, stdout/stderr, calculation scratch, result files, caches, and records must remain beneath this root. Use `wcl/.hpc/` for Skill-managed validation and job metadata. Never create files in `/public1/home/sc50837` beside `wcl`, and reject any destination whose resolved physical path escapes `wcl`.
 
-## Mandatory live discovery before each submission
+## Submission preflight: fast path and targeted refresh
 
-Run focused read-only commands from the intended remote calculation directory:
+### Ordinary repeat submission
 
-~~~bash
-hostname
-whoami
-pwd -P
-srun --version
-sinfo -o '%P %a %l %D %C'
-sinfo -N -o '%N %P %t %c %m %G'
-sacctmgr -nP show assoc user="$USER" format=User,Account,Partition,QOS
-squeue -u "$USER"
-df -h "$PWD"
-lfs quota -uh "$USER" "$PWD"
-~~~
+Do not repeat full cluster discovery for every input. Reuse the verified account association (`newbscc-a` / QoS `normal`), storage root, Modules initialization path, and exact software profile unless a relevant change or failure occurs.
 
-Inspect the selected partition if needed:
+Run only the small, task-specific checks:
 
 ~~~bash
-scontrol show partition amd_test
+# Run from the intended remote project/job directory.
+REMOTE_ROOT=/public1/home/sc50837/wcl
+REMOTE_DIR="$(pwd -P)"
+case "$REMOTE_DIR/" in
+  "$REMOTE_ROOT/"*) ;;
+  *) echo "Refusing path outside wcl: $REMOTE_DIR" >&2; exit 40 ;;
+esac
+
+# Check only the requested partition, not every node/partition.
+sinfo -h -p "$PARTITION" -o '%P %a %l'
 ~~~
+
+Then verify the selected input files, target-directory non-collision, exact validated module name, resource request, and complete batch script. Load the known module inside the job script; do not repeat `module avail`, `module show`, `ldd`, or compiler/MPI inventory for an unchanged software profile.
+
+Do not run `sinfo -N`, `sacctmgr`, `lfs quota`, a full `df`/quota survey, or broad module discovery for every normal submission. Check quota/free space at initial setup, before unusually large uploads, or after a storage error.
+
+### Targeted refresh triggers
+
+Refresh only the affected layer when:
+- The user first configures the cluster, a new partition, a new software package, or a new version/build.
+- Account, QoS, partition, compiler/MPI stack, or storage location changes.
+- Slurm rejects an association, QoS, partition, or resource request.
+- A module fails to load, an executable/library is missing, or application startup fails.
+- Upload reports insufficient space or quota.
+
+For an account/QoS rejection, run a focused association check and inspect the selected partition ACL. For a module error, inspect only that software's module and executable. For a storage error, inspect only the target filesystem and quota. Do not turn one failure into a full-cluster diagnostic sweep.
 
 A partition can exist without being available at the time of submission. A reported ACL of ALL does not guarantee capacity. Account/QoS association and partition ACLs are separate checks.
 
@@ -73,17 +88,11 @@ The earlier quota observation for the home directory was 333.9G used out of a 46
 
 ## Job preparation and submission
 
-Before submission:
-1. Confirm account association, target partition ACL, QoS, time/resource limits, and current availability.
-2. Resolve the real remote project directory and inspect quota/free space on that mount.
-3. Confirm the matching Modules initialization file is readable.
-4. Inspect the application module, executable, build, compiler/MPI stack, and launch syntax.
-5. Determine nodes, tasks, CPUs per task, memory, wall time and accelerator requests from the input and live policy.
-6. Build the batch script in a unique calculation directory and inspect the complete script.
-7. Upload only explicit files and verify SHA-256 locally and remotely.
-8. Preserve all existing data. Do not overwrite an existing remote input or output silently.
+For ordinary repeat submissions, use the fast-path checks above and the already verified software profile. Run the full first-use checklist only for a new account/partition/software profile or when a targeted refresh trigger occurs.
 
-The fan-out suite in tests/batch/software-batch-v2/ contains one child Slurm script per application and submit-all.sh, which mirrors the user's proven sibling-directory dispatch pattern. It submits CP2K 2025.1/2025.2, ORCA, LAMMPS, GROMACS, QE runtime, DeePMD import, PLUMED CLI, and Gaussian checks independently. Every child has its own module init, resource request, stdout/stderr, and success marker. Do not run the retired v1 monolithic runner. The prior Job 12475257 failed in Modules initialization due to set -u and unset PAMENV; it did not test application availability. V2 has not yet been submitted.
+Always determine nodes, tasks, CPUs per task, memory, wall time, and accelerator requests from the current input and applicable policy. Build the script in a unique calculation directory, inspect it, upload only explicit files, verify SHA-256 locally and remotely, and preserve all existing data.
+
+The historical fan-out suite in tests/batch/software-batch-v2/ was uploaded and submitted once on 2026-11-12. Its nine Job IDs and outcomes are recorded in that directory's README. Do not rerun its dispatcher or overwrite the remote run. CP2K 2025.1/2025.2, Gaussian, LAMMPS, and ORCA passed minimal Slurm smoke tests; QE passed a runtime-only check. GROMACS 2022.2 and the corrected PLUMED command have runtime evidence but no corrected Slurm smoke PASS. DeePMD is deferred pending a user-managed environment.
 
 A successful `sbatch` response proves only that the scheduler accepted the request. Capture the Job ID and monitor the job.
 
