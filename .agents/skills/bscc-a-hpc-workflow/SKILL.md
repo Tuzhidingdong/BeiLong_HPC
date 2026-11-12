@@ -72,7 +72,7 @@ Observed on 2026-11-11:
 - `amd_test` was UP with a 30-minute maximum wall time. It is the first target for a small smoke test, subject to a fresh availability check.
 - Exact limits and the timestamped observations are recorded in [references/slurm-and-storage.md](references/slurm-and-storage.md).
 
-These are observations, not a permanent guarantee. Re-query before every submission.
+These are observations, not a permanent guarantee. Refresh the target partition's live availability before submission. Re-check account association and partition ACL only at initial setup, after an account/partition change, or when Slurm rejects a request.
 
 ## Task routing
 
@@ -106,7 +106,7 @@ When the user requests a named calculation:
 
 1. Resolve the active local project root and exact primary application input. Inventory only the files referenced by the input.
 2. Read the project's hpc-project.json when present. The BSCC-A remote root remains fixed at `/public1/home/sc50837/wcl`; a project config may select only a subdirectory beneath that root and may never override or escape it.
-3. Check the target directory, filesystem quota, and available space. Create only the specifically requested project/job directory. Never overwrite remote data silently.
+3. Verify that the resolved target remains under `/public1/home/sc50837/wcl`, and that the chosen job directory is new or explicitly approved for reuse. Check filesystem quota/space at initial setup, before unusually large uploads, or after a storage-related error—not on every ordinary submission. Never overwrite remote data silently.
 4. Upload an explicit file list with SCP. Do not recursively upload the whole project, hidden folders, unrelated outputs, checkpoints, or local environments by default.
 5. For Linux-executed files, normalize a local staging copy to UTF-8 without BOM and LF-only. Never alter the user's original file just to change line endings.
 6. Verify each transferred file with SHA-256 on both ends and record the exact input/script hashes.
@@ -115,16 +115,36 @@ When the user requests a named calculation:
 
 All substantial calculations must run through Slurm. Never run CP2K, DFT/MD, LAMMPS, ORCA, or another production workload directly on a login node.
 
-Before preparing a job:
-- Query live partitions, account associations, QoS, time limits, resource limits, and availability.
-- Confirm account/QoS association and partition ACL separately.
-- Confirm the remote working directory and its matching module initialization script.
-- Inspect the exact application module and executable, compiler/MPI dependency stack, and launch convention.
-- Match nodes, tasks, CPUs per task, memory, wall time, and accelerators to the input and request.
-- Generate the script in a unique calculation directory and inspect the complete script before submission.
-- Preserve all existing data.
+#### Fast path for ordinary repeat submissions
 
-A prepared smoke-test template is not proof that a job has been submitted. Submit only after the user requests execution and the exact inputs, destination, module, and resource request have been determined. Capture the Job ID returned by `sbatch`; never claim submission without it.
+Reuse the verified connection, account, storage, and software profiles. A new input file is not a reason to repeat full cluster discovery.
+
+1. Confirm the exact active local project/input and intended remote job directory.
+2. Resolve the remote directory physically and enforce the `wcl` boundary before writing.
+3. Query only the selected partition's current state and time limit:
+   ```bash
+   sinfo -h -p "$PARTITION" -o '%P %a %l'
+   ```
+4. Reuse the previously validated exact module, executable, and launch convention. Load the module inside the batch script; do not repeat `module avail`, `module show`, `ldd`, or dependency inventory for an unchanged software profile.
+5. Verify the explicit input list and SHA-256 transfer. Inspect the resource request and complete batch script.
+6. Submit only when the user has authorized execution. Capture the Job ID returned by `sbatch`.
+
+The current verified account profile is `newbscc-a` / QoS `normal`. Do not run `sacctmgr` on every submission. Refresh it only during initial setup, after an account/QoS/partition change, or when Slurm reports an association or permission error.
+
+The ordinary fast path must not run full-node inventory (`sinfo -N`), full account discovery (`sacctmgr`), quota scans (`lfs quota`), broad module discovery, or dynamic-library scans on every task. These checks add cost without value when the relevant configuration is unchanged.
+
+#### Targeted refresh path
+
+Run only the relevant deeper checks when one of these triggers occurs:
+- First use of this cluster, a partition, a software package, or a new software version/build.
+- The user changes account, QoS, partition, compiler/MPI stack, or remote storage location.
+- Slurm rejects the job for account, QoS, partition, or resource-policy reasons.
+- Module loading, executable lookup, shared-library loading, or application startup fails.
+- Upload or job creation reports a storage/quota error.
+
+For a policy rejection, refresh the account association and selected partition ACL. For an application launch error, inspect only that software's module, executable, dependencies, and launch line. For a storage error, inspect only the target filesystem and quota. Do not turn one local failure into a full-cluster diagnostic sweep.
+
+A prepared smoke-test template is not proof that a job has been submitted. Preserve all existing data.
 
 ### Monitoring and scientific success
 
@@ -158,6 +178,29 @@ Default local destination is the directory containing the primary local applicat
 - Never expose private keys, passphrases, access tokens, or unrelated users' data.
 
 ## Current validation boundary
+
+All BSCC-A project artifacts and test runs are constrained to `/public1/home/sc50837/wcl`. The failed v1 Job 12475257 (2026-11-12) stopped in test-harness initialization: `set -u` exposed an unset optional `PAMENV` in the site Modules script, and Gaussian needed `g16root` set before its profile was sourced. Those failures did not test the applications.
+
+The corrected v2 fan-out suite was uploaded, SHA-256 verified, syntax-checked, and submitted once. Its nine Job IDs and outcomes are documented in `tests/batch/software-batch-v2/README.md`; do not rerun its dispatcher or overwrite its preserved results.
+
+**Slurm smoke PASS (minimal single-node tests only):**
+- CP2K 2025.1 — Job 12476272; COMPLETED, exit 0:0, application marker PASS.
+- CP2K 2025.2 — Job 12476273; COMPLETED, exit 0:0, application marker PASS.
+- Gaussian 16 — Job 12476275; COMPLETED, exit 0:0, application marker PASS.
+- LAMMPS — Job 12476277; COMPLETED, exit 0:0, application marker PASS.
+- ORCA 5.0.1 — Job 12476278; COMPLETED, exit 0:0, application marker PASS.
+
+**Limited runtime evidence:**
+- Quantum ESPRESSO — Job 12476280; executable help/runtime check passed. No pseudopotential or SCF calculation was supplied.
+- GROMACS 2022.2 — module, executable, version, and shared-library checks subsequently passed; a full MD smoke job has not yet passed.
+- Standalone PLUMED 2.5.4 — the valid query is `plumed info --version` (not `plumed --version`); a corrected Slurm smoke job has not yet been recorded.
+
+**Deferred or unvalidated:**
+- DeePMD — the public r0.11 module's Python path was unusable for the attempted import. The user chose to defer a private account-level environment until it is needed.
+- CP2K multi-node MPI, production-scale performance, and PLUMED-enabled CP2K input behavior remain unvalidated.
+
+The original v2 GROMACS and PLUMED FAIL markers identify a module/command selection problem; they are not application smoke PASS results. Never promote a runtime check to a scientific Slurm smoke PASS, or a smoke PASS to production validation.
+
 
 All BSCC-A project artifacts and test runs are constrained to `/public1/home/sc50837/wcl`. Job 12475257 on 2026-11-12 failed before application execution because set -u made Modules abort on unset PAMENV; Gaussian also needs g16root set before its profile is sourced. Do not treat that run's nine FAIL records as application failures. The corrected fan-out suite is tests/batch/software-batch-v2/: submit-all.sh loops through sibling software directories and runs sbatch sub.sh once per application. Every child job is independent; CP2K preserves the known one-node/64-task layout, while small tests request one task and explicit memory. All remote artifacts remain beneath /public1/home/sc50837/wcl/.hpc/software-batch-v2/. V2 is prepared but has not yet been submitted.
 
