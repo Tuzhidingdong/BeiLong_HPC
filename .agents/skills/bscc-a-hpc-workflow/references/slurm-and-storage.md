@@ -20,13 +20,19 @@ The project owner observed the following through live Slurm commands:
 
 The earlier `sinfo` snapshot showed 64 CPUs allocated and 192 idle in `amd_test`; `amd_256`, `MS1`, and `MS2` were heavily allocated at that moment. These are time-sensitive observations, not a reservation or a current capacity guarantee.
 
+**Partition policy:** evaluate `amd_256` first for new jobs because it has no observed 30-minute cap and is the preferred general-purpose target. Before every submission, check its live state, current node/CPU counts, and time limit. Use `amd_test` only when the workload fits its 30-minute limit and `amd_256` is unsuitable/unavailable or the user explicitly requests the test partition. If neither is suitable, stop and ask; do not silently switch to `MS1` or `MS2`. This is a preference policy, not a guarantee that `amd_256` will always schedule faster or be cheaper.
+
 A later allocation-policy inspection found `SelectType=select/linear` and `OverSubscribe=NO` on the inspected partitions. On `amd_256`, even a one-task job was accounted as 64 allocated CPUs (one full node). Treat this as observed scheduler behavior, not a guarantee for every partition or future configuration.
 
 **Operational choice:** the two CP2K validation jobs correctly retained one node and 64 tasks. The v2 fan-out gave each small serial test a separate job; that is safe but wasteful under the observed full-node allocation policy. Any future batch re-validation should keep the two CP2K version tests as separate one-node jobs and place small serial checks in one sequential Slurm allocation, with separate subprocesses, directories, logs, and case-level PASS/FAIL/SKIP markers. Do not resubmit the historical v2 bundle.
 
 ## Mandatory remote workspace boundary
 
-The user's only permitted BSCC-A project workspace is `/public1/home/sc50837/wcl`. All uploaded files, generated inputs, Slurm scripts, stdout/stderr, calculation scratch, result files, caches, and records must remain beneath this root. Use `wcl/.hpc/` for Skill-managed validation and job metadata. Never create files in `/public1/home/sc50837` beside `wcl`, and reject any destination whose resolved physical path escapes `wcl`.
+The user's only permitted BSCC-A project workspace is `/public1/home/sc50837/wcl`. All uploaded files, generated inputs, Slurm scripts, stdout/stderr, calculation scratch, result files, caches, and records must remain beneath this root. Use the visible `wcl/hpc/` tree for all new Skill-managed remote files. The standard directories are `jobs/`, `logs/`, `records/`, `inputs/`, `outputs/`, `cache/`, and `tmp/`. Do not create new dot-prefixed directories under `wcl`. Never create files in `/public1/home/sc50837` beside `wcl`, and reject any destination whose resolved physical path escapes `wcl`.
+
+The historical `wcl/.hpc/` tree is not a temporary directory; the leading dot only makes it hidden in ordinary `ls` output. Preserve existing `.hpc` contents and references. Do not rename, move, delete, or bulk-copy it while any job may depend on it. A migration to `wcl/hpc/` must be separately approved, inventory active jobs and references first, copy rather than move, verify SHA-256, update only future references, and retain the original until the user explicitly approves retirement.
+
+Before creating new project files, set `umask 077`. New private directories should be mode `700`; new ordinary files should be mode `600`. Do not recursively change permissions on existing trees. Hidden names are not access control; verify effective filesystem permissions when privacy matters.
 
 ## Submission preflight: fast path and targeted refresh
 
@@ -92,6 +98,25 @@ For ordinary repeat submissions, use the fast-path checks above and the already 
 
 Always determine nodes, tasks, CPUs per task, memory, wall time, and accelerator requests from the current input and applicable policy. Build the script in a unique calculation directory, inspect it, upload only explicit files, verify SHA-256 locally and remotely, and preserve all existing data.
 
+### Mandatory Slurm job-name privacy rule
+
+Every newly generated Slurm batch script must contain exactly:
+
+~~~bash
+#SBATCH --job-name=wcl
+~~~
+
+No software name, project name, chemical formula, system size, method, workload class, or purpose may appear in the Slurm job name. This is a fixed global constant, not a model-selected label. Scheduler-visible stdout/stderr paths must also be generic, for example:
+
+~~~bash
+#SBATCH --output=/public1/home/sc50837/wcl/hpc/logs/wcl-%j.out
+#SBATCH --error=/public1/home/sc50837/wcl/hpc/logs/wcl-%j.err
+~~~
+
+Store detailed task identity only in private files below `wcl`, keyed by Job ID. Do not include task identity in scheduler-visible filenames or command-line job-name overrides. Before submission, inspect the final script and refuse if any `--job-name` differs from `wcl` or if scheduler-visible directives expose the workload identity.
+
+A generic Slurm job name does not conceal the account name, partition, requested resources, elapsed time, or other metadata shown by the scheduler. Protect input, log, and record files with filesystem permissions; do not rely on hidden directories.
+
 The historical fan-out suite in tests/batch/software-batch-v2/ was uploaded and submitted once on 2026-11-12. Its nine Job IDs and outcomes are recorded in that directory's README. Do not rerun its dispatcher or overwrite the remote run. CP2K 2025.1/2025.2, Gaussian, LAMMPS, and ORCA passed minimal Slurm smoke tests; QE passed a runtime-only check. GROMACS 2022.2 and the corrected PLUMED command have runtime evidence but no corrected Slurm smoke PASS. DeePMD is deferred pending a user-managed environment.
 
 A successful `sbatch` response proves only that the scheduler accepted the request. Capture the Job ID and monitor the job.
@@ -116,6 +141,10 @@ A job disappearing from `squeue` is not evidence of success. Require scheduler C
 - Retrieve selected results to the parent directory of the primary local application input. Do not create a local results/output/download folder by default.
 - Never overwrite local or remote files silently.
 - Keep large trajectories, restart files, checkpoints and bulky raw output on BSCC storage unless explicitly requested.
+
+## SSH and remote-session lifecycle
+
+The normal Skill connection uses Windows OpenSSH directly with the dedicated config. When that SSH process exits normally, no VS Code Server cleanup is needed. If the user has used VS Code Remote-SSH on BSCC-A, they should run `Remote-SSH: Kill VS Code Server on Host...` from the VS Code Command Palette after finishing the remote VS Code session. This affects VS Code Server only; it does not cancel Slurm jobs. Never use broad `pkill`/`killall` cleanup for SSH and never terminate Slurm jobs as session cleanup.
 
 ## Prohibited defaults
 
