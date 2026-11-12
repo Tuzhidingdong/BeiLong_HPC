@@ -95,9 +95,13 @@ Never promote a lower level into a higher one. The CP2K builds listed above curr
 
 ## Consolidated software smoke matrix
 
-The repository includes `../../../../tests/batch/run-batch-smoke.slurm`, a single-allocation suite based on the user's previously successful `amd_256`, one-node, 64-task CP2K launch. It uses isolated subshells so compiler/MPI module stacks do not leak between applications. The suite exercises CP2K 2025.1 and 2025.2, ORCA 5.0.1, a dynamically discovered loadable LAMMPS module, a dynamically discovered loadable GROMACS module, a dynamically discovered QE module (runtime/help only because no pseudopotential is bundled), DeePMD module import (no model inference), the observed standalone PLUMED module, and Gaussian 16 if the existing executable is available.
+The v2 suite is stored in ../../../../tests/batch/software-batch-v2/. It follows the user's established pattern: one top-level shell loops through sibling software directories and executes sbatch sub.sh; each application is therefore a separate Slurm job with an isolated Modules environment and its own resource request/logs. The dispatcher itself only submits jobs and performs no calculation on the login node.
 
-The suite is designed to write everything only beneath `/public1/home/sc50837/wcl/.hpc/validation/`. `SKIP` is not a PASS. A real calculation PASS requires its application-specific normal-termination marker and output artifact, plus Slurm `COMPLETED` and exit code `0:0`. The suite has been committed to GitHub but has not yet been submitted on BSCC-A.
+The suite covers CP2K 2025.1 and 2025.2 (each one node, 64 tasks, explicit 16 GB), ORCA 5.0.1, the newest loadable LAMMPS and GROMACS modules, QE runtime/help, DeePMD import, standalone PLUMED CLI, and Gaussian 16. Small serial tests request one task with explicit memory. All inputs, scratch, logs, and outputs stay below /public1/home/sc50837/wcl/.hpc/software-batch-v2/.
+
+Do not use set -u in BSCC job scripts. The site Modules initialization references optional PAMENV, so nounset mode aborts module setup. Gaussian additionally requires g16root to be set before sourcing bsd/g16.profile. Those two issues caused the nine apparent failures in v1 Job 12475257 before application execution; those records are not evidence of application failures.
+
+Each child must report SMOKE_RESULT=PASS or SKIP/FAIL, and real calculations additionally need their application normal-termination marker and output artifact. Slurm must report COMPLETED with exit code 0:0. QE remains runtime-only until a pseudopotential is supplied; DeePMD remains import-only until a model is supplied. The v2 suite is prepared but has not yet been run.
 
 ## Module discovery
 

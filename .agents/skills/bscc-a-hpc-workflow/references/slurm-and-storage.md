@@ -20,7 +20,7 @@ The project owner observed the following through live Slurm commands:
 
 The earlier `sinfo` snapshot showed 64 CPUs allocated and 192 idle in `amd_test`; `amd_256`, `MS1`, and `MS2` were heavily allocated at that moment. These are time-sensitive observations, not a reservation or a current capacity guarantee.
 
-**Operational choice:** the user supplied a previously successful CP2K script using `amd_256`, one node, and 64 tasks. The consolidated software smoke matrix therefore follows that known working launch pattern, with a 20-minute wall-time ceiling. This is a one-node compatibility check, not a multi-node test. `amd_test` remains available for isolated tests subject to its 30-minute cap. Re-query `sinfo`, `squeue`, and partition policy immediately before submission.
+**Operational choice:** the user supplied a previously successful CP2K script using amd_256, one node, and 64 tasks. The v2 software validation package follows the user's directory-dispatch design: a login-node shell loops through sibling directories and invokes sbatch sub.sh; each application runs as an independent Slurm job. The two CP2K checks preserve one node and 64 tasks with an explicit 16 GB request. Small serial checks request one task and explicit memory. The dispatcher itself performs no calculations. Re-query sinfo, squeue, and partition policy immediately before dispatch.
 
 ## Mandatory remote workspace boundary
 
@@ -83,7 +83,7 @@ Before submission:
 7. Upload only explicit files and verify SHA-256 locally and remotely.
 8. Preserve all existing data. Do not overwrite an existing remote input or output silently.
 
-The consolidated suite in `tests/batch/run-batch-smoke.slurm` performs the CP2K, ORCA, LAMMPS, GROMACS, QE runtime, DeePMD import, PLUMED CLI, and Gaussian checks inside one `amd_256` allocation. It follows the owner's known one-node/64-task pattern. Its prepared script is not a submitted job; review the exact script, verify its SHA-256, and check live availability before submission.
+The fan-out suite in tests/batch/software-batch-v2/ contains one child Slurm script per application and submit-all.sh, which mirrors the user's proven sibling-directory dispatch pattern. It submits CP2K 2025.1/2025.2, ORCA, LAMMPS, GROMACS, QE runtime, DeePMD import, PLUMED CLI, and Gaussian checks independently. Every child has its own module init, resource request, stdout/stderr, and success marker. Do not run the retired v1 monolithic runner. The prior Job 12475257 failed in Modules initialization due to set -u and unset PAMENV; it did not test application availability. V2 has not yet been submitted.
 
 A successful `sbatch` response proves only that the scheduler accepted the request. Capture the Job ID and monitor the job.
 

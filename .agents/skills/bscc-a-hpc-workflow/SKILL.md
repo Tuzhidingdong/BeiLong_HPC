@@ -159,7 +159,7 @@ Default local destination is the directory containing the primary local applicat
 
 ## Current validation boundary
 
-All BSCC-A project artifacts and test runs are constrained to `/public1/home/sc50837/wcl`. The one-submission software smoke matrix is stored in `tests/batch/`; it targets `amd_256`, one node, 64 tasks, and creates unique inputs/logs/results under `wcl/.hpc/validation/`. It is prepared but has not yet been run on the cluster.
+All BSCC-A project artifacts and test runs are constrained to `/public1/home/sc50837/wcl`. Job 12475257 on 2026-11-12 failed before application execution because set -u made Modules abort on unset PAMENV; Gaussian also needs g16root set before its profile is sourced. Do not treat that run's nine FAIL records as application failures. The corrected fan-out suite is tests/batch/software-batch-v2/: submit-all.sh loops through sibling software directories and runs sbatch sub.sh once per application. Every child job is independent; CP2K preserves the known one-node/64-task layout, while small tests request one task and explicit memory. All remote artifacts remain beneath /public1/home/sc50837/wcl/.hpc/software-batch-v2/. V2 is prepared but has not yet been submitted.
 
 Confirmed by owner-supplied live output on 2026-11-11:
 - Dedicated Windows OpenSSH public-key authentication.

@@ -30,6 +30,15 @@ jobs:
           bash -n .agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_job_diagnose.sh
           bash -n .agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_log_tail.sh
           bash -n .agents/skills/bscc-a-hpc-workflow/templates/slurm/bscc-a-smoke.slurm
+          bash -n tests/batch/software-batch-v2/submit-all.sh
+          bash -n tests/batch/software-batch-v2/collect-results.sh
+          while IFS= read -r -d '' script; do
+            bash -n "$script"
+          done < <(find tests/batch/software-batch-v2 -type f -name 'sub.sh' -print0)
+          if grep -R -n --include='*.sh' -E '^[[:space:]]*set[[:space:]]+-[^#]*u' tests/batch/software-batch-v2; then
+            echo "Do not enable nounset in BSCC Modules scripts."
+            exit 1
+          fi
       - name: Validate JSON and shell-independent contract
         run: |
           python -m json.tool .agents/skills/bscc-a-hpc-workflow/templates/project-config/hpc-project.example.json > /dev/null

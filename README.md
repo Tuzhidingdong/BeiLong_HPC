@@ -18,7 +18,10 @@ BeiLong_HPC/
 │   │   └── cp2k-2025.2-h2/
 │   ├── batch/
 │   │   ├── README.md
-│   │   └── run-batch-smoke.slurm
+│   │   └── software-batch-v2/
+│   │       ├── submit-all.sh
+│   │       ├── collect-results.sh
+│   │       └── one sub.sh per application
 │   └── unit/
 ├── .gitattributes
 ├── .gitignore
@@ -77,7 +80,7 @@ All BSCC-A files managed by this project must remain under `/public1/home/sc5083
 - CP2K modules 2025.2, 2025.1 and 9.1 all load successfully; their `cp2k.psmp --version` commands return exit code 0, and `ldd` reports no missing shared libraries.
 - CP2K 2025.2 is the first single-node smoke-test candidate: GCC 12.2.0, Open MPI 4.1.5, PLUMED2 compile flag.
 
-This is not yet a Slurm application PASS. A one-submission software smoke matrix is now prepared in `tests/batch/`. It follows the owner's previously successful `amd_256`, one-node, 64-task launch pattern and tests CP2K 2025.1/2025.2, ORCA, LAMMPS, GROMACS, Quantum ESPRESSO runtime, DeePMD import, PLUMED CLI, and Gaussian 16 when available. It creates all run data below `wcl/.hpc/validation/`. The test has not yet been submitted.
+Job 12475257 was submitted on 2026-11-12 but failed in shared shell initialization before applications ran: eight tests hit the Modules PAMENV unbound-variable error caused by set -u, while Gaussian's profile hit an unset g16root. This is a test-harness failure, not evidence that the applications are unavailable. The old job logs are preserved. A corrected fan-out suite is now prepared in tests/batch/software-batch-v2/: one small dispatcher submits one independent sub.sh per application directory. All files, scratch, logs, and results remain below wcl/.hpc/software-batch-v2/. The v2 suite has not yet been submitted.
 
 ## Workflow and safety defaults
 
