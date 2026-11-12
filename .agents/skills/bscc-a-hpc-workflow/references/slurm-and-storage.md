@@ -46,7 +46,7 @@ case "$REMOTE_DIR/" in
 esac
 
 # Check only the requested partition, not every node/partition.
-sinfo -h -p "$PARTITION" -o '%P %a %l'
+sinfo -h -p "$PARTITION" -o '%P %a %l %D %C'
 ~~~
 
 Then verify the selected input files, target-directory non-collision, exact validated module name, resource request, and complete batch script. Load the known module inside the job script; do not repeat `module avail`, `module show`, `ldd`, or compiler/MPI inventory for an unchanged software profile.
