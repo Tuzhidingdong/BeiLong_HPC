@@ -16,7 +16,7 @@ The active local Windows project is authoritative. BSCC-A is a remote compute ta
 - Do not move the development workspace to a login node or mount the remote filesystem as a Windows drive.
 
 Read the reference relevant to the task:
-- Verified endpoint, identity, host key, dedicated SSH config, and agent: [references/bscc-a-profile.md](references/bscc-a-profile.md)
+- Verified workstation identity, host key, dedicated SSH config, endpoint-rotation list, and failover procedure: [references/bscc-a-profile.md](references/bscc-a-profile.md)
 - Slurm partitions, account discovery, storage, submission, monitoring, and transfer: [references/slurm-and-storage.md](references/slurm-and-storage.md)
 - Modules initialization and application validation levels: [references/software-environment.md](references/software-environment.md)
 - Local job ledger, evidence-based resource advice, and failure triage: [references/advanced-operations.md](references/advanced-operations.md)
@@ -30,14 +30,35 @@ The only permitted BSCC-A workspace for this user is `/public1/home/sc50837/wcl`
 The verified local OpenSSH alias is **bscc-a**. Always invoke it with the dedicated config file:
 
 - SSH config: %USERPROFILE%\.ssh\config_bscc_a
-- Host: ssh.cn-hongkong-1.paracloud.com
-- Port: 22
+- Last verified active gateway (2026-11-29): ssh.cn-zhongwei-1.paracloud.com:22
+- Alternate gateways: read the live workstation list at `F:\cp2k practical\Beilong_HPC\route.txt`; do not treat any gateway as permanently available.
 - SSH login name: sc50837@BSCC-A
 - Dedicated known-hosts file: %USERPROFILE%\.ssh\known_hosts_paracloud_hk
 - Verified server RSA host-key fingerprint: SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0
 - Local Ed25519 public-key fingerprint: SHA256:4K7mFKtsjD0fNO3pfMUW4mr9KdBzydESphwSTBHAnzI
 
 The current login node is assigned dynamically by the gateway. Observed examples include ln23, ln24, and ln25. Never hard-code a login-node hostname or internal address.
+
+### Mandatory endpoint failover and gateway rotation
+
+**A failure at the currently configured gateway is not proof that BSCC-A is unreachable.** Before reporting a connection failure, use the endpoint list maintained on the user's Windows workstation:
+
+`F:\cp2k practical\Beilong_HPC\route.txt`
+
+This file is outside the Skill repository and is the user's local source of truth for the available ParaCloud SSH gateways. Read it on the Windows workstation whenever the configured gateway fails at DNS resolution, TCP connection, timeout, refusal, or SSH transport/banner stage. Never assume the currently configured `HostName` is the only BSCC-A entry, and never stop after one endpoint fails.
+
+Required rotation procedure:
+
+1. **Preserve the current network state.** First record whether SSPNET/TUN, Tailscale, and other VPN/proxy components are running. Do not stop, restart, bypass, or reconfigure them. DNS resolution and TCP tests must use the current system route. A Fake-IP result under SSPNET is not a reason to turn SSPNET off.
+2. **Read and parse the current route file.** Enumerate every actual `ssh` command in `route.txt`. Extract the destination hostname from the final destination token and the port from `-p PORT` (default 22). The login token may contain more than one `@` (for example, `sc50837@BSCC-A@hostname`); do not parse the hostname by taking the text after the first `@`. Preserve the file order and do not probe hosts or ports absent from the file.
+3. **Fast TCP screening.** Test each listed host/port with a 3-second connect timeout, recording DNS result/address family, status, and elapsed time. Mark each as OPEN, TIMEOUT, DNS_ERROR, REFUSED/RESET, or LOCAL_ADDRESS_FAMILY_ERROR as appropriate. Do not equate TCP OPEN with a working SSH service.
+4. **Try reachable candidates in file order.** For each OPEN candidate, use the same dedicated identity and the existing SSH login `sc50837@BSCC-A`; do not create or replace keys. Use a bounded connection timeout and one attempt. A TCP-open endpoint that resets before the SSH banner is a failed candidate; continue to the next OPEN candidate. An authentication failure is not a reason to recreate keys: record the exact stage and continue to other listed candidates where safe.
+5. **Verify host identity before trusting a new hostname/port.** Obtain the presented host key and compare its SHA-256 fingerprint to the trusted baseline `SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0`. Do not use `StrictHostKeyChecking=no`. If the fingerprint differs or cannot be verified, stop on that candidate and do not add/accept it. Only after an exact match may its host-key record be added to the dedicated known-hosts file.
+6. **Stop on first real login success.** A candidate is successful only when the remote read-only identity command exits 0 and `whoami` returns `sc50837`; also record `hostname -f` and `pwd -P`. Do not continue scanning after this success.
+7. **Persist a successful failover safely.** When the task requires normal future use of alias `bscc-a`, back up the dedicated config, change only `HostName` and `Port` inside `Host bscc-a` to the successfully authenticated endpoint, preserve `User`, `IdentityFile`, host-key checking and all unrelated entries, inspect the minimal diff, and retest the original alias. Roll back exactly if the alias retest fails. Do not edit the global SSH config.
+8. **Report useful failure evidence.** If no candidate succeeds, report the per-entry TCP/SSH stage and exact cause. Say “none of the listed endpoints worked in this network state” rather than simply “cannot connect”; do not infer that the cluster or account is down. Do not silently switch to an unlisted IP or hostname.
+
+Last-known route-file contents and the 2026-11-29 observed statuses are recorded in [references/bscc-a-profile.md](references/bscc-a-profile.md). They are historical observations only; always reread the actual route file before probing.
 
 ### Mandatory Windows connection invocation
 
@@ -61,7 +82,7 @@ For SCP, pass the same config explicitly:
 
 The Windows ssh-agent is configured to start automatically. The BSCC-A key is loaded into the agent after the user unlocks it locally. For a non-interactive helper, use BatchMode=yes and fail clearly when the agent does not have the key; never request, read, log, or transmit the passphrase. After a Windows restart the key may need to be added again with ssh-add. Never store private-key material or passphrases in this repository.
 
-Never use SSH/SCP without -F config_bscc_a in automated operations, because that can load unrelated global SSH rules. Never bypass host-key checking, substitute the backup gateway, or silently change the endpoint. The dedicated local config, private key, known-hosts file, and ssh-agent state are workstation configuration and must not be committed.
+Never use SSH/SCP without -F config_bscc_a in automated operations, because that can load unrelated global SSH rules. Follow the mandatory endpoint failover procedure above when a gateway fails; a switch is permitted only after the candidate passes the trusted host-key check and real public-key login. The dedicated local config, private key, known-hosts file, and ssh-agent state are workstation configuration and must not be committed.
 
 ## Live BSCC-A scheduler facts
 
