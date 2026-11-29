@@ -20,23 +20,50 @@ This file separates verified workstation/connection facts from cluster facts tha
 
 The repository contains no credentials. The path and filenames above describe the local workstation setup; they do not authorize an Agent to read or print private key material.
 
-## Verified BSCC-A endpoint
+## Verified BSCC-A endpoint and mandatory gateway rotation
 
-| Item | Verified value |
+| Item | Current verified value |
 |---|---|
 | Platform | Beijing Super Cloud Computing Center |
 | Partition context | BSCC-A |
-| Public SSH endpoint | ssh.cn-hongkong-1.paracloud.com |
-| SSH port | 22 |
-| SSH login name | sc50837@BSCC-A |
-| Local alias | bscc-a |
-| Login account reported by whoami | sc50837 |
-| Home directory observed | /public1/home/sc50837 |
-| Login-node examples observed | ln23, ln24, ln25 |
+| Current local SSH alias | bscc-a |
+| Current verified gateway | `ssh.cn-zhongwei-1.paracloud.com:22` |
+| SSH login name | `sc50837@BSCC-A` |
+| Login account reported by `whoami` | `sc50837` |
+| Home directory observed | `/public1/home/sc50837` |
+| Successful remote login node | `ln25` (direct endpoint test), `ln27` (alias retest); gateway assigns this dynamically |
+| Trusted server RSA fingerprint | `SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0` |
 
-The ParaCloud gateway dynamically allocates a login node. Treat ln23/ln24/ln25 as historical observations, not fixed endpoint names. Always use the gateway alias and query hostname after connecting. Do not connect directly to an old internal login-node address.
+The last known successful endpoint is **the Zhongwei gateway**, not the previously failing Hong Kong gateway. On 2026-11-29, the Hong Kong endpoint `ssh.cn-hongkong-1.paracloud.com:22` timed out at TCP connection, while `ssh.cn-zhongwei-1.paracloud.com:22` completed public-key authentication with the existing key. The SSH alias was changed to Zhongwei and later retested successfully.
 
-The backup gateway 47.94.16.87 appeared in earlier user-supplied notes but was not independently verified for this key or host identity. Do not silently substitute it. It requires a separate endpoint and host-key verification before use.
+The ParaCloud gateway dynamically allocates a login node. Treat `ln23`, `ln25`, and `ln27` as historical observations, not fixed endpoint names. Always query `hostname -f` after connecting. Never connect directly to an old internal login-node address.
+
+### Local endpoint list (authoritative at runtime)
+
+On the user's domestic Windows workstation, the live list of available endpoint commands is:
+
+`F:\cp2k practical\Beilong_HPC\route.txt`
+
+This is a workstation-local file, not a repository file and not a remote HPC path. On any DNS/TCP/SSH transport failure, read this file before reporting failure. Re-parse it every time because the endpoint list or availability can change. Parse each `ssh` command's final destination token as the hostname and `-p PORT` as the port (default 22); the login token may contain multiple `@` symbols. Probe only the entries present in the file.
+
+The following is the **2026-11-29 snapshot** of the ten entries, extracted from that file. It is a fallback reference if the workstation file cannot be read; it is not a guarantee that an endpoint still exists or is reachable.
+
+| File line | Endpoint | 2026-11-29 observed result (SSPNET core off) |
+|---:|---|---|
+| 1 | `ssh.cn-zhongwei-1.paracloud.com:8443` | TCP OPEN; SSH connection reset before remote version/banner |
+| 3 | `ssh.cn-hongkong-1.paracloud.com:22` | TCP timeout |
+| 5 | `ssh.cn-zhongwei-1.paracloud.com:22` | TCP OPEN; existing-key public-key login PASS; `whoami=sc50837`, `hostname=ln25` |
+| 7 | `ssh.cn-zhongwei-1-v6.paracloud.com:22` | Local IPv6 protocol unavailable |
+| 9 | `ssh.cn-zhongwei-1.paracloud.com:2222` | TCP OPEN; SSH login not tested after earlier candidate succeeded |
+| 11 | `ssh.cn-zhongwei-1-v6.paracloud.com:2222` | Local IPv6 protocol unavailable |
+| 13 | `ssh.cn-zhongwei-cstnet.paracloud.com:22` | TCP timeout |
+| 15 | `ssh.cn-zhongwei-cstnet-v6.paracloud.com:22` | Local IPv6 protocol unavailable |
+| 17 | `ssh.cn-beijing.paracloud.com:22` | DNS error |
+| 19 | `ssh.paracloud.com:2222` | TCP OPEN; SSH login not tested after earlier candidate succeeded |
+
+The historical result above was gathered with SSPNET core/TUN not running. It must not be assumed to predict results when SSPNET is active. A separate 2026-11-29 test confirmed that the current Zhongwei alias also logged in successfully while SSPNET and its Meta Tunnel were running, with DNS returning a Fake-IP routed through TUN. **Do not turn SSPNET off to make SSH work.** Always test using the network state the user has chosen.
+
+Do not use the unverified literal IP `47.94.16.87`; it is not one of the currently verified hostnames and must not be substituted for the route-file list. Never infer an endpoint IP from an old, masked report.
 
 ## Required invocation
 
@@ -94,11 +121,12 @@ SHA256:4K7mFKtsjD0fNO3pfMUW4mr9KdBzydESphwSTBHAnzI
 This fingerprint is not a password or secret. Never print the private key itself.
 
 If login fails:
-1. Check the exact dedicated config with ssh -G -F config_bscc_a bscc-a.
-2. Check ssh-agent state with ssh-add -l; never request the passphrase in chat.
-3. Check the gateway and host-key error. Stop on a host-key mismatch.
-4. Use -vv only when the concise error does not identify DNS, routing, key selection, host identity, or authentication.
-5. Do not repeatedly retry credentials or modify the server's authentication configuration.
+1. If the failure is DNS, TCP timeout/refusal/reset, or SSH transport/banner failure, immediately perform the mandatory endpoint rotation using `F:\cp2k practical\Beilong_HPC\route.txt`; do not stop after one failed gateway.
+2. Check the exact dedicated config with ssh -G -F config_bscc_a bscc-a.
+3. Check ssh-agent state with ssh-add -l; never request the passphrase in chat.
+4. Check the gateway and host-key error. Stop on a host-key mismatch; never disable host-key checking.
+5. Use -vv only when the concise error does not identify DNS, routing, key selection, host identity, or authentication.
+6. Do not repeatedly retry credentials or modify the server's authentication configuration. Do not regenerate the key merely because one gateway failed.
 
 ## Verified remote identity
 
@@ -106,8 +134,8 @@ A successful session returned:
 
 ~~~text
 whoami: sc50837
-hostname -f: ln23 or ln25, depending on the session
-SSH endpoint: ssh.cn-hongkong-1.paracloud.com:22
+hostname -f: ln25 or ln27 in the 2026-11-29 verified sessions, depending on the session
+SSH endpoint: ssh.cn-zhongwei-1.paracloud.com:22 (last verified active gateway; use route-file rotation on failure)
 ~~~
 
 The gateway can allocate different login nodes. This is expected.
