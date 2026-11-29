@@ -53,7 +53,7 @@ The project owner's successful connection uses the dedicated Windows OpenSSH con
 - Alias: `bscc-a`
 - Config: `%USERPROFILE%\.ssh\config_bscc_a`
 - Last verified active gateway: `ssh.cn-zhongwei-1.paracloud.com:22`
-- Gateway rotation list: `F:\\cp2k practical\\Beilong_HPC\\route.txt` (read on the Windows workstation whenever the current gateway fails)
+- Gateway rotation list: `F:\cp2k practical\Beilong_HPC\route.txt` (read on the Windows workstation whenever the current gateway fails)
 - Login: `sc50837@BSCC-A`
 - Linux account: `sc50837`
 
@@ -65,7 +65,7 @@ $SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
 & $SshExe -F $SshConfig bscc-a "whoami; hostname -f; pwd -P"
 ~~~
 
-The gateway assigns login nodes dynamically. Never hard-code ln23/ln24/ln25/ln27 or an internal login-node address. If the configured gateway fails, do not stop at “cannot connect”: read the local route list at `F:\\cp2k practical\\Beilong_HPC\\route.txt`, fast-screen only its listed host/port pairs with a 3-second TCP timeout, then try OPEN entries with the existing key and verify the trusted host-key fingerprint. Keep SSPNET and the current network state unchanged. The dedicated config keeps this connection isolated from other SSH services such as UCAS.
+The gateway assigns login nodes dynamically. Never hard-code ln23/ln24/ln25/ln27 or an internal login-node address. If the configured gateway fails, do not stop at “cannot connect”: read the local route list at `F:\cp2k practical\Beilong_HPC\route.txt`, fast-screen only its listed host/port pairs with a 3-second TCP timeout, then try OPEN entries with the existing key and verify the trusted host-key fingerprint. Keep SSPNET and the current network state unchanged. The dedicated config keeps this connection isolated from other SSH services such as UCAS.
 
 ## Mandatory remote workspace boundary and privacy defaults
 
