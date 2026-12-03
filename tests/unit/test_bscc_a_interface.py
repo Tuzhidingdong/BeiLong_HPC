@@ -91,10 +91,11 @@ class CallableInterfaceTests(unittest.TestCase):
         self.assertIn("[backend-private-path]", serialized)
 
     def test_status_requires_opaque_backend_job_reference(self):
-        request = {"operation": "status", "invocation": {"invocation_id": "i1", "idempotency_ref": "id1",
-                   "project_run_ref": "p1", "pipeline_run_ref": "r1", "pipeline_task_ref": "t1", "stage_ref": "s1"}}
-        with self.assertRaises(api.InterfaceError) as error:
-            api.lookup_invocation(request)
+        with tempfile.TemporaryDirectory() as root:
+            request = {"operation": "status", "project_root": root, "invocation": {"invocation_id": "i1", "idempotency_ref": "id1",
+                       "project_run_ref": "p1", "pipeline_run_ref": "r1", "pipeline_task_ref": "t1", "stage_ref": "s1"}}
+            with self.assertRaises(api.InterfaceError) as error:
+                api.lookup_invocation(request)
         self.assertEqual(error.exception.code, "BACKEND_JOB_REFERENCE_REQUIRED")
 
 if __name__ == "__main__":
