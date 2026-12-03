@@ -19,6 +19,7 @@ class CallableInterfaceTests(unittest.TestCase):
         self.assertEqual(result["contract_id"], "pipeline-hpc-call")
         self.assertEqual(result["contract_version"], "1.0.0")
         self.assertIn("prepare", result["capabilities"]["supported_operations"])
+        self.assertIn("validate_input", result["capabilities"]["supported_operations"])
         self.assertEqual(result["capabilities"]["authorization"]["noninteractive_submission"], "DENIED")
 
     def test_request_rejects_wrong_backend_and_contract_version(self):
@@ -79,6 +80,161 @@ class CallableInterfaceTests(unittest.TestCase):
         self.assertEqual(api.contract_package_digest(first), expected)
         second = dict(first, inputs=list(reversed(first["inputs"])))
         self.assertNotEqual(api.contract_package_digest(first), api.contract_package_digest(second))
+
+
+    def _sample_profile(self):
+        return {
+            "partition": "amd_256",
+            "nodes": 1,
+            "ntasks": 64,
+            "cpus_per_task": 1,
+            "memory": "120G",
+            "time": "12:00:00",
+            "account": "",
+            "qos": "",
+            "gres": "",
+            "software": "cp2k",
+            "module": "cp2k/2025.2",
+            "executable": "cp2k.psmp",
+            "expected_cp2k_version": "2025.2",
+            "launch_command_template": "{executable} -i {input} -o {stdout}",
+        }
+
+    def _sample_execution_package(self):
+        return {
+            "resource_profile": self._sample_profile(),
+            "executable": "cp2k.psmp",
+            "primary_input": "files/input.inp",
+            "application_check": {
+                "stdout": "logs/cp2k.out",
+                "success_marker": "PROGRAM ENDED AT",
+                "expected_outputs": ["outputs/result.xyz"],
+            },
+            "selected_outputs": [{"remote_path": "outputs/result.xyz"}],
+        }
+
+    def test_backend_renders_privacy_safe_slurm_script_from_local_profile(self):
+        script = api.render_batch_script(self._sample_execution_package())
+        self.assertIn("#SBATCH --job-name=wcl", script)
+        self.assertNotIn("#SBATCH -J", script)
+        self.assertIn("#SBATCH --partition=amd_256", script)
+        self.assertIn("#SBATCH --nodes=1", script)
+        self.assertIn("#SBATCH --ntasks=64", script)
+        self.assertIn("#SBATCH --mem=120G", script)
+        self.assertIn("#SBATCH --time=12:00:00", script)
+        self.assertIn("#SBATCH --output=" + api.REMOTE_LOGS + "/wcl-%j.out", script)
+        self.assertIn("#SBATCH --error=" + api.REMOTE_LOGS + "/wcl-%j.err", script)
+        self.assertIn("source /public1/soft/modules/module.sh", script)
+        self.assertIn("module load cp2k/2025.2", script)
+        self.assertIn("umask 077", script)
+        self.assertIn("cp2k.psmp -i input.inp -o ", script)
+        self.assertNotIn("set -u", script)
+
+    def test_backend_rejects_unsafe_launch_template(self):
+        package = self._sample_execution_package()
+        package["resource_profile"]["launch_command_template"] = "{executable} -i {input}\nrm -rf /"
+        with self.assertRaises(api.InterfaceError) as error:
+            api.render_batch_script(package)
+        self.assertEqual(error.exception.code, "LAUNCH_TEMPLATE_INVALID")
+
+    def test_generated_script_is_private_idempotent_and_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as root:
+            package = self._sample_execution_package()
+            package["project_root"] = root
+            package["files"] = []
+            package["_file_by_remote"] = {}
+            api.install_batch_script(package, "a" * 64)
+            script = package["files"][0]
+            target = Path(script["local_path"])
+            first = target.read_bytes()
+            api.install_batch_script(package, "a" * 64)
+            self.assertEqual(target.read_bytes(), first)
+            self.assertEqual(script["role"], "batch_script")
+            self.assertEqual(script["remote_path"], "scripts/job.slurm")
+            self.assertEqual(script["sha256"], api.sha256_bytes(first))
+            self.assertEqual(package["batch_script"], "scripts/job.slurm")
+
+    def test_cp2k_check_output_summary_does_not_echo_private_input_or_paths(self):
+        raw = """CP2K| ERROR in input file /private/project/input.inp
+The offending line contained confidential coordinates
+"""
+        summary = api.summarize_cp2k_check_output(raw, False, 1)
+        self.assertIn("CP2K --check failed", summary)
+        self.assertNotIn("/private/project", summary)
+        self.assertNotIn("confidential coordinates", summary)
+
+    def test_validate_input_returns_version_executable_digest_and_check_receipt_without_submission(self):
+        with tempfile.TemporaryDirectory() as root:
+            deck = Path(root) / "input.inp"
+            deck.write_text("&GLOBAL\n RUN_TYPE ENERGY\n&END GLOBAL\n", encoding="utf-8")
+            digest = api.sha256_file(deck)
+            item = {
+                "local_path": str(deck),
+                "remote_path": "files/input.inp",
+                "sha256": digest,
+                "size_bytes": deck.stat().st_size,
+                "artifact_id": "artifact-input",
+                "format_id": "cp2k_input",
+                "role": "primary_input",
+            }
+            package = self._sample_execution_package()
+            package.update({
+                "project_root": root,
+                "package_sha256": "a" * 64,
+                "calculation_operation": "cp2k.validate_input",
+                "expected_cp2k_version": "2025.2",
+                "primary_input": "files/input.inp",
+                "files": [item],
+                "_file_by_remote": {"files/input.inp": item},
+            })
+            request = {
+                "operation": "validate_input",
+                "invocation": {
+                    "invocation_id": "inv-validate",
+                    "idempotency_ref": "idem-validate",
+                    "pipeline_task_ref": "task-validate",
+                    "project_run_ref": "run",
+                    "pipeline_run_ref": "workflow",
+                    "stage_ref": "validate",
+                },
+            }
+            exe_sha = "b" * 64
+            stdout = (
+                "__BEILONG_EXE_SHA256_BEGIN\n" + exe_sha + "\n__BEILONG_EXE_SHA256_END\n"
+                "__BEILONG_VERSION_RC=0\n"
+                "__BEILONG_VERSION_BEGIN\nCP2K version 2025.2\n__BEILONG_VERSION_END\n"
+                "__BEILONG_CHECK_RC=0\n"
+                "__BEILONG_CHECK_BEGIN\nSUCCESS, the input could be parsed correctly.\n__BEILONG_CHECK_END\n"
+            )
+            fake_result = type("Result", (), {"returncode": 0, "stdout": stdout, "stderr": ""})()
+            with (
+                mock.patch.object(api, "ssh_defaults", return_value=("ssh-config", "ssh.exe", "scp.exe")),
+                unittest.mock.patch.object(api, "create_validation_workspace") as create_workspace,
+                unittest.mock.patch.object(api, "upload_one") as upload,
+                unittest.mock.patch.object(api, "remote_command", return_value=fake_result) as remote,
+                unittest.mock.patch.object(api, "cleanup_validation_workspace") as cleanup,
+            ):
+                result = api.do_validate_input(request, package)
+            self.assertEqual(result["state"], "VALIDATED")
+            validation = result["validation"]
+            self.assertEqual(validation["cp2k_version"], "2025.2")
+            self.assertEqual(validation["cp2k_executable_sha256"], exe_sha)
+            self.assertEqual(validation["cp2k_check_status"], "passed")
+            self.assertEqual(result["package_sha256"], "a" * 64)
+            create_workspace.assert_called_once()
+            upload.assert_called_once()
+            cleanup.assert_called_once()
+            remote_command = remote.call_args.args[2]
+            self.assertIn("--version", remote_command)
+            self.assertIn("--check -i input.inp", remote_command)
+            self.assertNotIn("sbatch", remote_command.lower())
+
+    def test_validate_input_failure_is_blocked_and_reports_only_sanitized_summary(self):
+        raw = "CP2K| ERROR in input file /private/project/input.inp\nSECRET_COORDINATES\n"
+        summary = api.summarize_cp2k_check_output(raw, False, 1)
+        self.assertIn("CP2K --check failed", summary)
+        self.assertNotIn("SECRET_COORDINATES", summary)
+        self.assertNotIn("/private/project", summary)
 
     def test_authorization_must_bind_exact_digest_and_operation(self):
         package = {"package_sha256": "a"*64, "calculation_operation": "cp2k.geo_opt"}
