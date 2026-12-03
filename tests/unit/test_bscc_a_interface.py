@@ -430,7 +430,7 @@ The offending line contained confidential coordinates
     def test_validate_input_upload_uses_normalized_absolute_remote_parent_paths(self):
         with tempfile.TemporaryDirectory() as root:
             deck = Path(root) / "primary.inp"
-            deck.write_text("&GLOBAL\\n RUN_TYPE ENERGY\\n&END GLOBAL\\n", encoding="utf-8")
+            deck.write_text("&GLOBAL\n RUN_TYPE ENERGY\n&END GLOBAL\n", encoding="utf-8")
             digest = api.sha256_file(deck)
             remote_input = "files/nested/primary.inp"
             item = {
@@ -465,11 +465,11 @@ The offending line contained confidential coordinates
             }
             exe_sha = "b" * 64
             validation_stdout = (
-                "__BEILONG_EXE_SHA256_BEGIN\\n" + exe_sha + "\\n__BEILONG_EXE_SHA256_END\\n"
-                "__BEILONG_VERSION_RC=0\\n"
-                "__BEILONG_VERSION_BEGIN\\nCP2K version 2025.2\\n__BEILONG_VERSION_END\\n"
-                "__BEILONG_CHECK_RC=0\\n"
-                "__BEILONG_CHECK_BEGIN\\nSUCCESS, the input could be parsed correctly.\\n__BEILONG_CHECK_END\\n"
+                "__BEILONG_EXE_SHA256_BEGIN\n" + exe_sha + "\n__BEILONG_EXE_SHA256_END\n"
+                "__BEILONG_VERSION_RC=0\n"
+                "__BEILONG_VERSION_BEGIN\nCP2K version 2025.2\n__BEILONG_VERSION_END\n"
+                "__BEILONG_CHECK_RC=0\n"
+                "__BEILONG_CHECK_BEGIN\nSUCCESS, the input could be parsed correctly.\n__BEILONG_CHECK_END\n"
             )
             success = type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
             checked = type("Result", (), {"returncode": 0, "stdout": validation_stdout, "stderr": ""})()
