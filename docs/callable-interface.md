@@ -1,116 +1,185 @@
-# BeiLong_HPC callable interface
+# BeiLong_HPC native callable interface
 
-## Purpose
+## Purpose and ownership
 
-The local executable `.agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_interface.py` is the machine-callable boundary for the existing BeiLong Skill. Pipeline calls the local executable directly; it does not invoke OpenCode/Agent runtime and does not reproduce the backend workflow. It delegates local job-record creation/synchronization to `bscc_a_job_record.py`.
+The local executable `.agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_interface.py` is the direct machine-callable boundary for the installed BeiLong Skill.
 
-The outer envelope is `pipeline-hpc-call/1.0.0`, coordinated with Pipeline #295 and UCAS_hpc #1. BeiLong_HPC owns all BSCC-A connection, path, upload, Slurm, reconciliation and collection details.
+Production invocation is:
+
+`Computation--pipeline → local BeiLong CLI → this repository's BSCC-A workflow → Slurm`
+
+Pipeline does not invoke OpenCode, Antigravity or a chat Agent. Pipeline does not own SSH/SCP, remote paths, script rendering, Slurm submission/polling, job records, unknown-submit recovery or result retrieval. The callable delegates the BeiLong lifecycle to this repository and uses the existing `bscc_a_job_record.py` machinery; it does not create a second scheduler ledger.
+
+The shared outer envelope is `pipeline-hpc-call/1.0.0`, coordinated with Computation--pipeline Issue #295 and UCAS_hpc Issue #1. All machine-specific connection settings and resource profiles stay in the active local installed Skill directory.
 
 ## Invocation
 
-Configure Pipeline with an argv array containing the local Python executable and the absolute path to the installed script. Never concatenate a shell command string.
+Configure the executable as an argv array containing the local Python executable and the absolute path to the installed script. The caller appends the operation and request-file arguments. Use `shell=False`; never concatenate a shell command string.
 
 ```powershell
 $Python = (Get-Command python -ErrorAction Stop).Source
-$Interface = "<active-project>/.agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_interface.py"
+$Interface = Join-Path (Get-Location) ".agents\skills\bscc-a-hpc-workflow\scripts\bscc_a_interface.py"
+
 & $Python $Interface capabilities
-& $Python $Interface preflight --request "<private-request.json>"
+& $Python $Interface preflight --request "$RequestFile"
+& $Python $Interface validate_input --request "$RequestFile"
 ```
 
-Every non-capabilities operation accepts one private JSON request file through `--request PATH` (or `--request -` for stdin). One JSON response object is written to stdout; diagnostics go to stderr. Do not log or publish the full request because it may contain local input paths.
+For every operation except `capabilities`, supply `--request PATH` (or `--request -` to read JSON from stdin). Each invocation writes exactly one JSON response object to stdout. Diagnostics go to stderr. The request may contain local input paths; callers must use a private temporary request file and must not log or publish its contents.
 
-Supported operations: `capabilities`, `preflight`, `prepare`, `submit`, `status`, `reconcile`, `collect`.
-
-## Shared request contract
-
-See `schemas/pipeline-hpc-call-1.0.0.request.schema.json`.
-
-- `contract_id` / `contract_version`: `pipeline-hpc-call` / `1.0.0`
-- `backend_id`: `beilong`
-- `operation`: one supported operation
-- `invocation_id` and `idempotency_key`: stable opaque identifiers
-- `pipeline_reference`: project run, workflow run, task and stage references
-- `package`: immutable package ID and digest, calculation operation, backend-owned resource-profile ID, explicit inputs and requested outputs
-- `authorization`: for submit, the existing authorization reference bound to the exact package digest and calculation operation
-- `backend_job_reference`: opaque BeiLong reference returned by the interface for status/reconcile/collect
-- `backend_local.project_root`: local project root, never returned in responses
-
-### BeiLong-specific fields
-
-Each `package.inputs[]` entry requires `local_path` and `backend_remote_path` in addition to shared artifact ID/digest/format/role. `backend_remote_path` is relative to the newly allocated opaque run directory. Exactly one input has role `primary_input` and exactly one has role `batch_script`. Dependencies must be explicitly listed.
-
-Each `package.requested_outputs[]` entry has a `backend_remote_path`. Optional `package.backend_options` contains `software`, exact `module`, `workload_class`, `purpose`, and `application_check` (stdout path, success marker, expected outputs).
-
-### Canonical package digest
-
-SHA-256 is calculated over UTF-8 canonical JSON (sorted object keys, compact separators, no ASCII escaping) for this projection. Input and output arrays are sorted by artifact ID:
-
-```json
-{
-  "contract_id":"pipeline-hpc-call",
-  "contract_version":"1.0.0",
-  "backend_id":"beilong",
-  "package_id":"...",
-  "calculation_operation":"...",
-  "resource_profile":"approved-profile-id",
-  "inputs":[{"artifact_id":"...","sha256":"...","format_id":"...","role":"...","backend_remote_path":"..."}],
-  "requested_outputs":[{"artifact_id":"...","format_id":"...","role":"...","backend_remote_path":"..."}]
-}
-```
-
-The backend recomputes this digest and rejects mismatches. It separately recomputes each local file's SHA-256/size and verifies remote staged bytes before submission.
-
-## Local configuration
-
-Copy `templates/project-config/callable-config.example.json` into the active project's ignored local path:
-
-`<project>/.agents/skills/bscc-a-hpc-workflow/.hpc/callable-config.json`
-
-Populate `resource_profiles` only with locally approved profiles: positive `nodes`, `ntasks`, `cpus_per_task`, finite `memory` and `time`, and optional `account`, `qos`, `gres`. The request carries the profile ID only. The example has no default profiles; no cluster settings are guessed. Pipeline cannot override the dedicated SSH executable/config or backend connection settings.
-
-## Operation semantics
-
-| Operation | Side effects | Result |
-|---|---|---|
-| capabilities | None | READY; reports operations and authorization limitations |
-| preflight | Read-only SSH identity, fixed workspace and selected partition/time-limit checks; local package validation | READY or typed blocker |
-| prepare | Allocates opaque private run directory, selectively uploads listed inputs with SHA-256 checks, writes an intent into the existing BeiLong job-record directory; never calls sbatch | PREPARED |
-| submit | Rechecks staged digests and live partition policy; requires digest-bound authorization and local interactive TTY confirmation; writes SUBMISSION_UNKNOWN before one sbatch call | SUBMITTED or SUBMISSION_UNKNOWN/BLOCKED |
-| status | Existing BeiLong job-record sync helper plus application marker/output checks | QUEUED/RUNNING/COMPLETED/FAILED/BLOCKED |
-| reconcile | Read-only exact opaque Slurm comment lookup through squeue/sacct; never calls sbatch | Unknown until exactly one Job ID is recovered |
-| collect | Only after application PASS; retrieves requested outputs, verifies SHA-256, refuses overwrite, records result metadata in the existing job record | COMPLETED with output Artifact references |
-
-### Authorization gate
-
-The current Skill does not expose a machine-verifiable authorization-token API. The interface therefore requires the request to carry all three authorization fields and an operator at the local terminal to type:
-
-`SUBMIT <exact-package-sha256>`
-
-A JSON boolean or arbitrary reference is not proof of user presence. A headless Pipeline submit is deliberately denied until an authoritative approval provider/contract is available. This preserves explicit authorization rather than weakening it to make automation appear successful.
-
-### Idempotency and uncertain submission
-
-The idempotency key is hashed and stored with the immutable package digest in the existing BeiLong job-record directory. A local lock serializes concurrent calls. Repeated prepare returns the existing prepared/job record; reusing a key for a different package/profile is rejected.
-
-Immediately before the submission boundary, the intent is persisted as `SUBMISSION_UNKNOWN`. A lost response, timeout or malformed sbatch result leaves it unknown. Repeating submit is blocked. The caller must call `reconcile` with the opaque prepared/record reference. Reconciliation matches only the exact opaque Slurm comment: zero matches stays unknown; multiple matches are blocked for manual review. No blind resubmission path exists.
-
-## Response and states
-
-See `schemas/pipeline-hpc-call-1.0.0.response.schema.json`. The response contains no SSH config, backend username, account/QoS, local/remote paths, script content or raw job record.
-
-States: `READY`, `PREPARED`, `SUBMITTED`, `QUEUED`, `RUNNING`, `SUBMISSION_UNKNOWN`, `COMPLETED`, `FAILED`, `BLOCKED`, `UNAVAILABLE`. Scheduler COMPLETED alone is not application COMPLETED: normal termination marker and expected output checks must pass.
-
-## Exit codes
+Exit codes:
 
 | Code | Meaning |
 |---:|---|
-| 0 | Successful operation |
-| 2 | Invalid request/schema/unsupported operation |
+| 0 | Operation returned a structured success or typed policy response |
+| 2 | Invalid request, schema, or unsupported operation |
 | 3 | Policy or authorization block |
 | 4 | Remote SSH/SCP/Slurm query or transfer failure |
-| 5 | Submission outcome unknown; reconcile only |
+| 5 | Submission outcome unknown; call `reconcile` only |
 | 6 | Unexpected local/internal failure |
 
-## Validation boundary
+A nonzero exit is still accompanied by one structured JSON response, except when Python cannot start the CLI at all.
 
-`tests/unit/test_bscc_a_interface.py` is offline. CI must never connect to BSCC-A, stage private files, poll real jobs or submit calculations. Native Windows acceptance with the installed Skill and local configuration remains required before Pipeline enables this backend for production.
+## Operations
+
+| Operation | Behavior and side effects | Scheduler submission |
+|---|---|---:|
+| `capabilities` | Reports interface/workflow revision, supported operations and authorization limitations | Never |
+| `preflight` | Read-only workstation/SSH identity and fixed BSCC-A workspace check; does not create records or transfer files | Never |
+| `validate_input` | Hash-checks the exact local CP2K deck and dependency manifest, stages them into a private disposable directory, loads the configured CP2K module, captures `--version`, executable SHA-256 and `--check -i` result, then removes that disposable directory | Never |
+| `prepare` | Validates immutable package and current partition policy; renders the Slurm script from the BeiLong-local profile; stages only listed inputs, dependencies and generated script with SHA-256 verification; writes a preparation intent into the existing job-record directory | Never |
+| `submit` | Rechecks staged bytes and the selected partition policy, validates the digest-bound authorization and explicit local user confirmation, writes `SUBMISSION_UNKNOWN` before crossing the submission boundary, then calls `sbatch` once | One explicitly authorized submission |
+| `status` | Synchronizes the existing BeiLong job record using the existing helper; checks scheduler and application evidence | Never |
+| `reconcile` | Searches only the exact opaque Slurm comment for the invocation; zero/multiple matches never trigger a new submission | Never |
+| `collect` | Retrieves only selected declared outputs after the application is verified successful; rechecks SHA-256 and refuses to overwrite different local files | Never |
+
+The `validate_input` implementation does not create a durable job record or a Slurm script. Its temporary directory is unique, mode 700 and constrained below the BeiLong `wcl/hpc/tmp` namespace. Cleanup targets only that exact directory. CP2K `--check` is an input syntax check; it is not a calculation or evidence of scientific convergence. See the [CP2K command-line documentation](https://doxygen.cp2k.org/df/d94/cp2k_8F_source.html).
+
+## Request envelope
+
+The full machine-readable shape is in `schemas/pipeline-hpc-call-1.0.0.request.schema.json`.
+
+Required common fields are:
+
+- `contract_id = "pipeline-hpc-call"`
+- `contract_version = "1.0.0"`
+- `backend_id = "beilong"`
+- `operation`
+- Stable `invocation_id` and `idempotency_key` for lifecycle operations
+- `pipeline_reference` containing the opaque project/workflow/task/stage references
+- For package operations, `package_sha256` and `package`
+- For submit, an `authorization` object bound to the exact package digest and operation
+- For later operations, the opaque `backend_job_reference` or `prepared_reference` returned by BeiLong
+
+### Package input and dependency descriptors
+
+Each `package.inputs[]` descriptor contains a local path, SHA-256, role, and (where assigned) Artifact ID and format. Each `package.dependencies[]` descriptor contains the dependency reference, SHA-256, role, relative name and local path.
+
+The local paths are passed only between local processes on the same workstation. The BeiLong executable verifies every file is a regular non-symlink file, recalculates its SHA-256 and byte size, preserves its relative directory layout under a newly allocated opaque remote run directory, and verifies the remotely staged bytes. Pipeline does not send a Slurm script, account/QoS, SSH alias/config, cluster path or raw resource values.
+
+The requested output list contains output identifiers. The local BeiLong resource profile maps each allowed identifier to its remote relative path, Artifact format and role.
+
+### Canonical immutable package digest
+
+The package digest must match the exact calculation used by Pipeline's `package_identity()`. It is SHA-256 over UTF-8 canonical JSON (sorted object keys, compact separators, `ensure_ascii=False`), using this projection:
+
+```json
+{
+  "calculation_operation": "cp2k.geo_opt",
+  "resource_profile": "beilong-cpu-approved",
+  "requested_outputs": ["cp2k_output", "optimized_structure"],
+  "inputs": [
+    {
+      "artifact_id": "artifact-id",
+      "sha256": "64 lowercase hex",
+      "format_id": "cp2k_input",
+      "role": "primary_input"
+    }
+  ],
+  "dependencies": [
+    {
+      "reference": "sha256:...",
+      "sha256": "64 lowercase hex",
+      "format_id": null,
+      "role": "dependency:basis",
+      "name": "BASIS_MOLOPT"
+    }
+  ]
+}
+```
+
+The input and dependency arrays retain their supplied order. Only `requested_outputs` is sorted. Do not add local paths, file sizes, generated scripts, backend profile contents or connection settings to this shared digest. BeiLong independently verifies the local file bytes and binds its private resource-profile/script manifest in the existing preparation intent.
+
+For `validate_input`, Pipeline sets `calculation_operation = "cp2k.validate_input"` and sends the exact input deck plus all resolved dependencies. The selected backend profile ID remains the same local profile identifier; the BeiLong-local profile must also declare the expected CP2K version.
+
+## Local BeiLong configuration
+
+Copy `templates/project-config/callable-config.example.json` into the ignored active-project file:
+
+`<project>/.agents/skills/bscc-a-hpc-workflow/.hpc/callable-config.json`
+
+This file is local-only. `.hpc/.gitignore` excludes it and the generated `callable-scripts/` directory. Never commit SSH configuration, credentials, local paths, account/QoS values or machine-specific resource profiles.
+
+A validation-capable profile must include locally approved values for:
+
+```json
+{
+  "software": "cp2k",
+  "module": "cp2k/<owner-approved-version>",
+  "executable": "cp2k.psmp",
+  "expected_cp2k_version": "<owner-approved-version>"
+}
+```
+
+A calculation-capable profile additionally defines the owner-approved Slurm resources (`partition`, `nodes`, `ntasks`, `cpus_per_task`, `memory`, `time`, and optional `account`, `qos`, `gres`), `application_check`, allowed `outputs`, and a single-line `launch_command_template`.
+
+Example launch template:
+
+`"{executable} -i {input} -o {stdout}"`
+
+Allowed placeholders are `{executable}`, `{input}`, `{stdout}`, `{ntasks}` and `{cpus_per_task}`. The generated script always uses exactly `#SBATCH --job-name=wcl`, generic scheduler log names under the private `wcl/hpc/logs/` directory, the approved resource profile, the verified Modules initialization and `umask 077`. The caller never supplies the batch script or raw Slurm parameters.
+
+The example configuration deliberately contains no guessed production values.
+
+## Response envelope and states
+
+The full response schema is in `schemas/pipeline-hpc-call-1.0.0.response.schema.json`. The response contains the contract/backend identity, operation, invocation ID, typed state, interface/workflow revision, package/input digests, opaque prepared/job/job-record references, typed diagnostics and selected output descriptors. It never echoes SSH config, backend user/account/QoS, absolute local/remote paths, script contents or the raw job record.
+
+Supported states are:
+
+`READY`, `PREPARED`, `VALIDATED`, `SUBMITTED`, `QUEUED`, `RUNNING`, `SUBMISSION_UNKNOWN`, `COMPLETED`, `FAILED`, `BLOCKED`, `UNAVAILABLE`.
+
+A successful `validate_input` returns `VALIDATED` with:
+
+- `validation.cp2k_version`
+- `validation.cp2k_version_evidence`
+- `validation.cp2k_executable_path` — a logical `module://` reference, not a machine path
+- `validation.cp2k_executable_sha256`
+- `validation.cp2k_check_status = "passed"`
+- `validation.cp2k_check_output`
+
+A scheduler-only COMPLETED state is not application success. The existing job record must also verify zero scheduler exit, the application normal-termination marker and expected outputs.
+
+### Authorization limitation
+
+The existing Skill does not expose a machine-verifiable authorization-receipt API. The CLI therefore requires the submit request to contain `authorization_ref`, `package_sha256` and `calculation_operation`, with exact digest/operation matching, and additionally requires the local operator to type:
+
+`SUBMIT <exact-package-sha256>`
+
+A JSON boolean or arbitrary caller string is not proof of explicit user authorization. Because the Pipeline subprocess invocation is noninteractive, current `submit` calls from Pipeline are intentionally denied and `capabilities` advertises `noninteractive_submission: "DENIED"`. Do not remove this gate or fabricate an authorization receipt. Production integration remains disabled until an authoritative approval handoff is agreed and implemented.
+
+### Idempotency and unknown submission
+
+The idempotency key is hashed and used to create an intent under the existing BeiLong `.hpc/job-records/` directory. A local lock serializes concurrent requests. Reusing an idempotency key for a different package/profile is rejected.
+
+Immediately before the one permitted `sbatch` call, the intent is persisted as `SUBMISSION_UNKNOWN`. A timeout, lost response or malformed scheduler receipt remains unknown. A repeated submit is blocked; the caller must invoke `reconcile`. Reconciliation uses the exact opaque Slurm comment only. Zero matches stays unknown; multiple matches are blocked for manual review; exactly one match is attached to the existing BeiLong job record. Reconciliation never submits.
+
+### Output-reference limitation
+
+`collect` verifies selected output bytes and stores digest metadata in the existing BeiLong job record. The response currently exposes only an opaque `beilong-output:` reference plus digest/format/role; it does not expose an absolute local path. A local Pipeline integration that needs to register the file bytes must add an owner-resolvable local materialization mechanism for this opaque reference. Do not weaken the path-privacy boundary by returning raw local or remote paths.
+
+## Tests and acceptance
+
+`tests/unit/test_bscc_a_interface.py` uses synthetic files and mocked SSH/SCP responses only. Linux and Windows CI must not connect to BSCC-A, stage real scientific inputs, query a live scheduler, call `sbatch` or perform a calculation.
+
+The local Windows acceptance must use the actually installed Skill revision and its private local callable profile. Verify `capabilities`, no-package `preflight`, read-only `validate_input` and a user-approved safe workflow separately. The existing Pipeline Issue #225 calculation packages/run are outside this task and must not be inspected, reconciled, submitted or modified here.
