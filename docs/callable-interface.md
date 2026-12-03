@@ -91,7 +91,7 @@ status = call("status", Path("status_request.json"))
 print(status["state"], status["job_reference"])
 ```
 
-For `submit`, preserve the subprocess exit code and response. A timeout or exit code 5 is `SUBMISSION_UNKNOWN`; call `reconcile` with the same invocation/idempotency key and prepared reference, never `submit` again. In the current v1 release, Pipeline launches are noninteractive and `submit` therefore fails closed at the TTY gate.
+For `submit`, preserve the subprocess exit code and response. A timeout or exit code 5 is `SUBMISSION_UNKNOWN`; call `reconcile` with the same invocation/idempotency key and prepared reference, never `submit` again. In the current v1 release, `submit` always fails closed because the existing Skill has no machine-verifiable authorization-receipt API. If a future receipt-verification adapter is added, any lost submit response must still be reconciled with the same invocation/idempotency key; never retry `submit` blindly.
 
 ## Request envelope
 
