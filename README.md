@@ -69,7 +69,7 @@ The read-only `validate_input` operation stages only the selected CP2K deck/depe
 
 Copy `templates/project-config/callable-config.example.json` to the ignored active-project path `<project>/.agents/skills/bscc-a-hpc-workflow/.hpc/callable-config.json` and add only owner-approved local profiles. The example intentionally defines no guessed defaults. The ignored `.hpc/callable-scripts/` directory stores the deterministic local generated script.
 
-**Authorization limitation:** the existing Skill has no machine-verifiable authorization receipt API. The callable requires an authorization object bound to the exact package SHA-256 and operation plus interactive local TTY confirmation. Non-interactive `submit` is intentionally denied and advertised as such through `capabilities`; do not remove this gate until an authoritative approval handoff exists.
+**Authorization blocker:** the existing Skill has no machine-verifiable authorization receipt API. Callable `submit` therefore fails closed with `AUTHORIZATION_RECEIPT_UNVERIFIABLE` even when a request carries matching digest/operation fields. No extra TTY phrase or caller string is accepted as a substitute. The gate remains disabled until the existing authorization provider exposes a verifiable receipt.
 
 **Output handoff limitation:** selected outputs are checksum-verified and stored in the existing BeiLong record, while the response currently returns opaque `beilong-output:` references rather than private absolute local paths. Pipeline still needs an owner-resolvable local materialization step before it can consume collected bytes as downstream Artifacts. Do not weaken the path privacy boundary to make the first adapter pass.
 
