@@ -1303,11 +1303,12 @@ def operation_capabilities() -> dict[str, Any]:
             "supported_calculation_software": ["cp2k"],
             "workflow_scope": "CP2K calculation package lifecycle only; non-CP2K software remains available through the ordinary BeiLong Skill workflow but is not exposed by this callable version.",
             "authorization": {"required": True, "authorization_fields": ["authorization_ref", "package_sha256", "calculation_operation"],
-                              "additional_gate": "interactive local confirmation of the exact package SHA-256", "noninteractive_submission": "DENIED"},
+                              "verification": "UNAVAILABLE: existing Skill has no callable authorization-receipt verifier",
+                              "submission_blocker": "AUTHORIZATION_RECEIPT_UNVERIFIABLE", "noninteractive_submission": "DENIED"},
             "side_effect_policy": {"preflight": "read-only identity and workspace check",
                                    "prepare": "creates an opaque private directory and stages only explicitly listed files; writes the existing job-record intent; never submits",
                                    "validate_input": "stages only the exact input/dependency manifest into a private temporary workspace, runs CP2K --version and --check, and removes that workspace; never writes a job record or submits",
-                                   "submit": "requires digest-bound existing authorization plus local interactive confirmation; one Slurm submission; noninteractive invocation is denied",
+                                   "submit": "fail-closed: disabled until the existing Skill authorization provider can verify a digest- and operation-bound receipt",
                                    "status": "read-only scheduler sync through the existing job-record helper",
                                    "reconcile": "read-only exact Slurm comment lookup; never resubmits",
                                    "collect": "retrieves only selected outputs and verifies SHA-256"},
@@ -1580,9 +1581,10 @@ def do_prepare(request: dict[str, Any], package: dict[str, Any]) -> dict[str, An
 
 
 def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> None:
+    """Fail closed until the existing Skill approval path has a verifiable receipt API."""
     auth = request.get("execution_authorization")
     if not isinstance(auth, dict):
-        raise InterfaceError("EXECUTION_AUTHORIZATION_REQUIRED", "submit requires a non-null authorization object", EXIT_BLOCKED)
+        raise InterfaceError("EXECUTION_AUTHORIZATION_REQUIRED", "submit requires an authorization object bound to the exact package", EXIT_BLOCKED)
     ref = auth.get("authorization_ref")
     if not isinstance(ref, str) or not ref.strip():
         raise InterfaceError("AUTHORIZATION_REFERENCE_REQUIRED", "authorization.authorization_ref must identify the existing user-approved execution authorization", EXIT_BLOCKED)
@@ -1590,25 +1592,15 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
         raise InterfaceError("AUTHORIZATION_PACKAGE_MISMATCH", "Authorization must bind the exact immutable package_sha256", EXIT_BLOCKED)
     if auth.get("calculation_operation") != package["calculation_operation"]:
         raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "Authorization must bind the exact calculation_operation", EXIT_BLOCKED)
-    # A JSON object is not proof of user presence. Keep the existing Skill
-    # explicit-user-approval boundary; noninteractive callers fail closed.
-    if not (sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()):
-        raise InterfaceError("INTERACTIVE_AUTHORIZATION_REQUIRED", "Submission is denied unless stdin, stdout and stderr are all attached to an interactive local terminal; JSON fields alone are not authorization", EXIT_BLOCKED)
-
-
-def prompt_authorization(package: dict[str, Any]) -> None:
-    phrase = f"SUBMIT {package['package_sha256']}"
-    stderr("BeiLong_HPC is about to submit one Slurm job.")
-    stderr(f"Operation: {package['calculation_operation']}")
-    stderr(f"Immutable package SHA-256: {package['package_sha256']}")
-    profile = package["resource_profile"]
-    stderr(f"Resource profile: {package['resource_profile_id']} | partition={profile['partition']} | nodes={profile['nodes']} | tasks={profile['ntasks']} | memory={profile['memory']} | time={profile['time']}")
-    stderr("This is the only authorization prompt; no job is submitted before the exact phrase is entered.")
-    sys.stderr.write("Type the exact phrase shown above to authorize: ")
-    sys.stderr.flush()
-    entered = sys.stdin.readline().strip()
-    if entered != phrase:
-        raise InterfaceError("USER_CONFIRMATION_MISMATCH", "Interactive confirmation did not match the exact package digest", EXIT_BLOCKED)
+    # No callable verification hook exists in the current BeiLong Skill. A
+    # caller-provided string and an extra TTY phrase are not proof that the
+    # existing user authorization path approved this exact package. Never
+    # invent a second trust root: block every submit until that provider exists.
+    raise InterfaceError(
+        "AUTHORIZATION_RECEIPT_UNVERIFIABLE",
+        "The existing BeiLong Skill does not expose a machine-verifiable authorization receipt; callable submission remains disabled.",
+        EXIT_BLOCKED,
+    )
 
 
 def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any]:
@@ -1642,13 +1634,12 @@ def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any
             if staged_digest != item["sha256"]:
                 raise InterfaceError("STAGED_PACKAGE_CHANGED", f"Staged file changed after prepare: {item['remote_path']}", EXIT_BLOCKED,
                                      {"expected": item["sha256"], "actual": staged_digest})
-        # Refresh the selected partition's live state/time limit immediately
-        # before the authorization prompt and submission boundary.
+        # Refresh the selected partition's live state/time limit before the
+        # existing Skill authorization receipt is checked.
         remote_preflight(package, config, ssh_exe)
         verify_authorization(request, package)
-        prompt_authorization(package)
-        # Recheck the uploaded bytes and live scheduler policy after the human
-        # confirmation, immediately before writing SUBMISSION_UNKNOWN and sbatch.
+        # A successful machine-verifiable authorization receipt is required
+        # before the final digest/policy check and submission boundary.
         for item in package["files"]:
             remote = safe_remote_join(intent["remote"]["directory"], item["remote_path"])
             staged_digest = remote_sha(remote, config, ssh_exe, intent["remote"]["directory"])
