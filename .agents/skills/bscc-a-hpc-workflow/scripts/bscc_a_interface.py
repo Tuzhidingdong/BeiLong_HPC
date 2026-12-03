@@ -1136,7 +1136,7 @@ def make_intent(package: dict[str, Any], invocation: dict[str, str], key_hash: s
             "batch_script_remote_path": package["batch_script"],
             "application_check": package["application_check"],
             "selected_outputs": package["selected_outputs"],
-            "backend_revision": "f6581eae1a03f763ec620c83ef9cdc6f120d891c",
+            "backend_revision": WORKFLOW_REVISION,
             "job_comment_token": f"bl-{key_hash[:24]}",
         },
     }
@@ -1587,8 +1587,8 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
         raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "Authorization must bind the exact calculation_operation", EXIT_BLOCKED)
     # A JSON object is not proof of user presence. Keep the existing Skill
     # explicit-user-approval boundary; noninteractive callers fail closed.
-    if not sys.stdin.isatty():
-        raise InterfaceError("INTERACTIVE_AUTHORIZATION_REQUIRED", "Submission is denied without an interactive local confirmation; JSON fields alone are not authorization", EXIT_BLOCKED)
+    if not (sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()):
+        raise InterfaceError("INTERACTIVE_AUTHORIZATION_REQUIRED", "Submission is denied unless stdin, stdout and stderr are all attached to an interactive local terminal; JSON fields alone are not authorization", EXIT_BLOCKED)
 
 
 def prompt_authorization(package: dict[str, Any]) -> None:
@@ -1599,7 +1599,9 @@ def prompt_authorization(package: dict[str, Any]) -> None:
     profile = package["resource_profile"]
     stderr(f"Resource profile: {package['resource_profile_id']} | partition={profile['partition']} | nodes={profile['nodes']} | tasks={profile['ntasks']} | memory={profile['memory']} | time={profile['time']}")
     stderr("This is the only authorization prompt; no job is submitted before the exact phrase is entered.")
-    entered = input("Type the exact phrase shown above to authorize: ").strip()
+    sys.stderr.write("Type the exact phrase shown above to authorize: ")
+    sys.stderr.flush()
+    entered = sys.stdin.readline().strip()
     if entered != phrase:
         raise InterfaceError("USER_CONFIRMATION_MISMATCH", "Interactive confirmation did not match the exact package digest", EXIT_BLOCKED)
 
@@ -1701,7 +1703,20 @@ def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any
             RECORD.save(intent_file, intent)
             raise InterfaceError("SUBMISSION_UNKNOWN", "sbatch returned success without a parseable Job ID; reconcile before any retry", EXIT_UNKNOWN)
         job_id = match.group(1)
-        path, record = build_record_from_intent(intent, job_id)
+        try:
+            path, record = build_record_from_intent(intent, job_id)
+        except Exception as exc:
+            # sbatch has already returned a Job ID. If the local record cannot
+            # be committed, retain the prewritten intent and recover by its
+            # exact comment; do not describe this as an ordinary failure or retry.
+            intent.setdefault("diagnostics", []).append({
+                "code": "JOB_RECORD_PERSISTENCE_UNKNOWN",
+                "message": "Slurm returned a Job ID, but the local BeiLong job record could not be confirmed.",
+                "at_utc": utc_now(),
+            })
+            intent["interface"]["observed_job_id_hint"] = job_id
+            RECORD.save(intent_file, intent)
+            raise InterfaceError("SUBMISSION_UNKNOWN", "Slurm returned a Job ID but the existing BeiLong job record was not confirmed; reconcile the exact invocation before any further action", EXIT_UNKNOWN) from exc
         try:
             intent_file.unlink()
         except OSError:
