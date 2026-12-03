@@ -804,9 +804,13 @@ def install_batch_script(package: dict[str, Any], key_hash: str) -> None:
     script = render_batch_script(package)
     content = script.encode("utf-8")
     hpc_root = Path(package["project_root"]) / ".agents" / "skills" / "bscc-a-hpc-workflow" / ".hpc"
+    if hpc_root.is_symlink() or (hpc_root.exists() and not hpc_root.is_dir()):
+        raise InterfaceError("LOCAL_HPC_ROOT_INVALID", "The ignored local .hpc path must be a real directory, not a symlink", EXIT_BLOCKED)
     if not hpc_root.exists():
         hpc_root.mkdir(mode=0o700)
     script_root = hpc_root / "callable-scripts"
+    if script_root.is_symlink() or (script_root.exists() and not script_root.is_dir()):
+        raise InterfaceError("LOCAL_SCRIPT_ROOT_INVALID", "The generated-script directory must be a real directory, not a symlink", EXIT_BLOCKED)
     if not script_root.exists():
         script_root.mkdir(mode=0o700)
     target = script_root / f"{key_hash}.slurm"
@@ -1096,7 +1100,7 @@ def make_intent(package: dict[str, Any], invocation: dict[str, str], key_hash: s
         "workload_class": package["workload_class"] or None,
         "project_root": package["project_root"],
         "primary_input": {"path": primary["local_path"], "project_relative_path": None, "size_bytes": primary["size_bytes"], "sha256": primary["sha256"]},
-        "inputs": [{"path": x["local_path"], "project_relative_path": None, "size_bytes": x["size_bytes"], "sha256": x["sha256"]} for x in package["files"]],
+        "inputs": [{"path": x["local_path"], "project_relative_path": None, "size_bytes": x["size_bytes"], "sha256": x["sha256"]} for x in package["files"] if x.get("role") != "batch_script"],
         "job_script": {"path": script["local_path"], "project_relative_path": None, "size_bytes": script["size_bytes"], "sha256": script["sha256"]},
         "remote": {"connection_alias": DEFAULT_ALIAS, "directory": job_dir},
         "slurm": {
@@ -1127,7 +1131,7 @@ def make_intent(package: dict[str, Any], invocation: dict[str, str], key_hash: s
             "backend_manifest_sha256": package["backend_manifest_sha256"],
             "resource_profile_id": package["resource_profile_id"],
             "backend_profile_sha256": package["backend_profile_sha256"],
-            "input_artifacts": [{k: x[k] for k in ("artifact_id", "format_id", "role", "sha256", "size_bytes")} for x in package["files"]],
+            "input_artifacts": [{k: x[k] for k in ("artifact_id", "format_id", "role", "sha256", "size_bytes")} for x in package["files"] if x.get("role") != "batch_script"],
             "calculation_operation": package["calculation_operation"],
             "batch_script_remote_path": package["batch_script"],
             "application_check": package["application_check"],
@@ -1758,9 +1762,9 @@ def lookup_invocation(request: dict[str, Any], package: dict[str, Any] | None = 
     root = Path(project_raw).expanduser().resolve(strict=True)
     job = find_job_record(root, key_hash)
     operation = request.get("operation")
-    expected_ref = request.get("backend_job_reference")
+    expected_ref = request.get("backend_job_reference") or request.get("prepared_reference")
     if operation in {"status", "reconcile", "collect"} and not expected_ref:
-        raise InterfaceError("BACKEND_JOB_REFERENCE_REQUIRED", "This operation requires the opaque backend_job_reference returned by BeiLong", EXIT_INVALID)
+        raise InterfaceError("BACKEND_JOB_REFERENCE_REQUIRED", "This operation requires the opaque backend_job_reference or prepared_reference returned by BeiLong", EXIT_INVALID)
     allowed_prefixes = ("beilong-job:", "beilong-prepared:", "beilong-record:")
     if expected_ref is not None and (
         not isinstance(expected_ref, str) or not expected_ref.startswith(allowed_prefixes)
