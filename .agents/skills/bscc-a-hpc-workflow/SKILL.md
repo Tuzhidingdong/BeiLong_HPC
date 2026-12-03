@@ -96,6 +96,47 @@ Observed on 2026-11-11:
 
 These are observations, not a permanent guarantee. Refresh the target partition's live availability before submission. Re-check account association and partition ACL only at initial setup, after an account/partition change, or when Slurm rejects a request.
 
+## Direct callable interface for Pipeline
+
+The installed Skill now has a direct local Python entry point at \`scripts/bscc_a_interface.py\`. Pipeline calls that executable directly; do not route the production path through OpenCode, Antigravity, a chat Agent, or a second scheduler wrapper. The interface delegates to this Skill's existing policies and \`bscc_a_job_record.py\` ledger.
+
+See [the versioned callable-interface contract](../../../../docs/callable-interface.md), [request schema](../../../../schemas/pipeline-hpc-call-1.0.0.request.schema.json), and [response schema](../../../../schemas/pipeline-hpc-call-1.0.0.response.schema.json).
+
+### Invocation
+
+Configure the command as an argv array: Python executable + absolute path to the installed \`scripts/bscc_a_interface.py\`. Append the operation and a private JSON request file; never construct a shell command string.
+
+\`\`\`powershell
+$Python = (Get-Command python -ErrorAction Stop).Source
+$Skill = ".agents\skills\bscc-a-hpc-workflow"
+& $Python "$Skill\scripts\bscc_a_interface.py" capabilities
+& $Python "$Skill\scripts\bscc_a_interface.py" preflight --request "$RequestFile"
+\`\`\`
+
+The executable supports \`capabilities\`, \`preflight\`, \`prepare\`, \`submit\`, \`status\`, \`reconcile\`, and \`collect\`. Each invocation writes one JSON response object to stdout and diagnostics to stderr. Use the shared \`pipeline-hpc-call/1.0.0\` envelope. BeiLong-specific local fields are \`backend_local.project_root\`, each input's \`local_path\` and \`backend_remote_path\`, and \`package.backend_options\`; the complete contract defines digest calculation and all fields.
+
+### Local resource-profile configuration
+
+The request passes a backend-owned profile ID, not resource numbers. Copy \`templates/project-config/callable-config.example.json\` to the active project's ignored local path:
+
+\`\`\`text
+<project>/.agents/skills/bscc-a-hpc-workflow/.hpc/callable-config.json
+\`\`\`
+
+Populate only resource profiles that have been approved and validated for the selected software/workload. The example intentionally has no defaults. This file is excluded by \`.hpc/.gitignore\`; never commit local resource settings, SSH configuration, credentials, account/QoS or private paths. Do not pass account/QoS/resource values from Pipeline.
+
+### Operation and safety rules
+
+- \`preflight\` is read-only: no job record, directory, upload or submission.
+- \`prepare\` stages only the explicit, checksum-verified manifest and writes an intent into the existing job-record ledger. It never calls \`sbatch\`.
+- \`submit\` requires an authorization object bound to the exact package SHA-256 and calculation operation. The current Skill has no machine-verifiable authorization API, so this version also requires interactive local TTY confirmation of \`SUBMIT <sha256>\`. Non-interactive submission is denied and advertised in \`capabilities\`. Do not remove this gate or treat a caller-provided string/boolean as proof until an authoritative approval contract is defined.
+- If the submit response is interrupted after the submission boundary, the existing intent is marked \`SUBMISSION_UNKNOWN\`. Call \`reconcile\` with the prepared reference; it searches only the exact opaque Slurm comment and never resubmits. A repeated submit is blocked.
+- \`COMPLETED\` requires scheduler completion, zero exit code, the normal application marker and expected output checks. Scheduler-only completion remains \`BLOCKED\`.
+- \`collect\` retrieves only requested outputs, verifies SHA-256, and never overwrites a differing local file.
+- No operation modifies the default SSH config, deletes remote data, cancels jobs, or touches the existing Pipeline #225 calculation package/run.
+
+Exit codes: \`0\` success, \`2\` invalid request, \`3\` blocked by policy/authorization, \`4\` remote operation failure, \`5\` submission outcome unknown (reconcile only), \`6\` unexpected local/internal failure.
+
 ## Task routing
 
 ### Read-only inspection
