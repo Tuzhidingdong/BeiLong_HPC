@@ -15,14 +15,16 @@ assert SPEC and SPEC.loader
 SPEC.loader.exec_module(api)
 
 class CallableInterfaceTests(unittest.TestCase):
-    def test_capabilities_are_local_and_submit_fails_closed_without_authorization_verifier(self):
+    def test_capabilities_advertise_existing_receipt_verification_without_claiming_crypto_identity(self):
         result = api.operation_capabilities()
         self.assertEqual(result["contract_id"], "pipeline-hpc-call")
         self.assertEqual(result["contract_version"], "1.0.0")
         self.assertIn("prepare", result["capabilities"]["supported_operations"])
         self.assertIn("validate_input", result["capabilities"]["supported_operations"])
-        self.assertEqual(result["capabilities"]["authorization"]["submission_blocker"], "AUTHORIZATION_RECEIPT_UNVERIFIABLE")
-        self.assertEqual(result["capabilities"]["authorization"]["verification"].split(":")[0], "UNAVAILABLE")
+        authorization = result["capabilities"]["authorization"]
+        self.assertIsNone(authorization["submission_blocker"])
+        self.assertEqual(authorization["verification"].split(":")[0], "AVAILABLE")
+        self.assertIn("not cryptographically authenticated", authorization["identity_trust"])
 
     def test_request_rejects_wrong_backend_and_contract_version(self):
         for field, value in (("backend_id", "ucas"), ("contract_version", "9.9")):
@@ -426,6 +428,129 @@ The offending line contained confidential coordinates
         with self.assertRaises(api.InterfaceError) as error:
             api.verify_authorization(request, package)
         self.assertEqual(error.exception.code, "AUTHORIZATION_PACKAGE_MISMATCH")
+
+    def test_existing_user_supplied_authorization_receipt_is_verified_for_exact_case_and_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            package_root = Path(temp) / "user-supplied-package"
+            authorization_dir = package_root / "authorizations"
+            report_dir = package_root / "validation_reports"
+            authorization_dir.mkdir(parents=True)
+            report_dir.mkdir()
+            deck = Path(temp) / "Cu13_M2.inp"
+            basis = Path(temp) / "BASIS_MOLOPT"
+            deck.write_text("&GLOBAL\\n RUN_TYPE GEO_OPT\\n&END GLOBAL\\n", encoding="utf-8")
+            basis.write_text("basis fixture\\n", encoding="utf-8")
+            deck_sha = api.sha256_file(deck)
+            basis_sha = api.sha256_file(basis)
+            parent_digest = "a" * 64
+            runtime_digest = "b" * 64
+            executable_sha = "c" * 64
+            resource_profile = "beilong-cp2k-2025.2"
+
+            case = {
+                "case_id": "Cu13-M2",
+                "workflow_operation": "cp2k.geo_opt",
+                "run_type": "GEO_OPT",
+                "deck_sha256": deck_sha,
+                "dependencies": [{"path": "BASIS_MOLOPT", "sha256": basis_sha}],
+                "linter": {
+                    "cp2k_executable_path": "module://cp2k/2025.2/cp2k.psmp",
+                    "cp2k_executable_sha256": executable_sha,
+                },
+            }
+            resources = {"profile": resource_profile}
+            report_payload = {
+                "status": "READY_FOR_USER_CONFIRMATION",
+                "package_digest": parent_digest,
+                "execution_target": {"backend": "beilong", "resources": resources},
+                "target_cp2k_version": "2025.2",
+                "structure": {"sha256": "d" * 64},
+                "structure_target_id": "target-cu13",
+                "cases": [case],
+            }
+            report_digest = api.sha256_bytes(api.canonical_json(report_payload))
+            report = {**report_payload, "report_digest": report_digest}
+            report_path = report_dir / (report_digest + ".json")
+            report_path.write_text(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+
+            binding = {
+                "package_digest": parent_digest,
+                "validation_report_digest": report_digest,
+                "runtime_config_sha256": runtime_digest,
+                "backend": "beilong",
+                "resources": resources,
+                "cp2k_version": "2025.2",
+                "cp2k_executable": {
+                    "path": case["linter"]["cp2k_executable_path"],
+                    "sha256": executable_sha,
+                },
+                "cases": [{
+                    "case_id": "Cu13-M2",
+                    "deck_sha256": deck_sha,
+                    "dependency_sha256": [basis_sha],
+                }],
+            }
+            authorization_payload = {
+                "schema_version": "user-supplied/1.0",
+                "authorization_id": "usa-test-exact-case",
+                "source_kind": "USER_SUPPLIED",
+                "actor": "local-user",
+                "actor_trust": "declared_local_interactive_identity_not_cryptographically_verified",
+                "confirmed_action": "AUTHORIZE_EXECUTION_OF_EXACT_USER_SUPPLIED_PACKAGE",
+                "confirmed_at": "2026-12-03T00:00:00+00:00",
+                "execution_binding": binding,
+                "binding_digest": api.sha256_bytes(api.canonical_json(binding)),
+                "scientific_review": "NOT_ASSESSED",
+                "model_approval": "NOT_CREATED",
+            }
+            authorization_digest = api.sha256_bytes(api.canonical_json(authorization_payload))
+            authorization_record = {**authorization_payload, "authorization_digest": authorization_digest}
+            authorization_path = authorization_dir / "usa-test-exact-case.json"
+            authorization_path.write_text(
+                json.dumps(authorization_record, ensure_ascii=False, sort_keys=True, indent=2) + "\\n",
+                encoding="utf-8",
+            )
+
+            package = {
+                "package_sha256": parent_digest,
+                "calculation_operation": "cp2k.geo_opt",
+                "resource_profile_id": resource_profile,
+                "files": [
+                    {"role": "primary_input", "sha256": deck_sha, "local_path": str(deck)},
+                    {"role": "BASIS_MOLOPT", "sha256": basis_sha, "local_path": str(basis)},
+                ],
+            }
+            request = {
+                "execution_authorization": {
+                    "authorization_ref": "usa-test-exact-case",
+                    "authorization_digest": authorization_digest,
+                    "package_sha256": parent_digest,
+                    "calculation_operation": "cp2k.geo_opt",
+                    "receipt": {
+                        "source_kind": "USER_SUPPLIED",
+                        "package_path": str(package_root),
+                        "authorization_path": str(authorization_path),
+                        "validation_report_path": str(report_path),
+                        "authorization_id": "usa-test-exact-case",
+                        "authorization_digest": authorization_digest,
+                        "validation_report_digest": report_digest,
+                        "package_digest": parent_digest,
+                        "runtime_config_sha256": runtime_digest,
+                        "case_id": "Cu13-M2",
+                        "deck_sha256": deck_sha,
+                        "dependencies": [{"path": "BASIS_MOLOPT", "sha256": basis_sha}],
+                        "backend_id": "beilong",
+                        "resource_profile": resource_profile,
+                    },
+                },
+            }
+            api.verify_authorization(request, package)
+
+            # Changing the approved deck bytes after preparation must fail closed.
+            deck.write_text("&GLOBAL\\n RUN_TYPE ENERGY\\n&END GLOBAL\\n", encoding="utf-8")
+            with self.assertRaises(api.InterfaceError) as changed:
+                api.verify_authorization(request, package)
+            self.assertEqual(changed.exception.code, "AUTHORIZATION_DECK_BYTES_MISMATCH")
 
     def test_submit_fails_before_script_mutation_or_any_remote_access_without_receipt(self):
         with tempfile.TemporaryDirectory() as root:
