@@ -1083,15 +1083,56 @@ def remote_sha(path: str, config: str, ssh_exe: str, job_dir: str | None = None)
     return match.group(1).lower()
 
 
+def remote_relative_path(job_dir: str, remote_path: str) -> str:
+    """Return a validated path relative to job_dir for remote shell operations.
+
+    Absolute paths are accepted only when they are lexically beneath job_dir.
+    Relative paths retain the existing strict validate_relpath policy.
+    """
+    if not isinstance(remote_path, str) or not remote_path or any(
+        char in remote_path for char in ("\\x00", "\\n", "\\r", "\\t", "\\\\")
+    ):
+        raise InterfaceError("INVALID_REMOTE_PATH", "remote_path must be a valid POSIX path", EXIT_BLOCKED)
+
+    job = PurePosixPath(job_dir)
+    job_text = job.as_posix()
+    if (
+        not job.is_absolute()
+        or job_dir != job_text
+        or job_text.startswith("//")
+        or "//" in job_text
+        or ".." in job.parts
+    ):
+        raise InterfaceError("INVALID_REMOTE_PATH", "job_dir must be a canonical absolute POSIX path", EXIT_BLOCKED)
+
+    if remote_path.startswith("/"):
+        # Do not let PurePosixPath silently collapse malformed separators or
+        # dot/traversal components before the workspace-boundary check.
+        absolute_parts = remote_path[1:].split("/")
+        if remote_path.startswith("//") or any(part in {"", ".", ".."} for part in absolute_parts):
+            raise InterfaceError("INVALID_REMOTE_PATH", "absolute remote_path contains an unsafe path component", EXIT_BLOCKED)
+        try:
+            relative = PurePosixPath(remote_path).relative_to(job)
+        except ValueError as exc:
+            raise InterfaceError("INVALID_REMOTE_PATH", "absolute remote_path is outside the allowed job directory", EXIT_BLOCKED) from exc
+        candidate = relative.as_posix()
+    else:
+        candidate = remote_path
+
+    return validate_relpath(candidate, "remote_path")
+
+
 def ensure_remote_parent(job_dir: str, remote_path: str, config: str, ssh_exe: str) -> None:
-    relative_parent = PurePosixPath(remote_path).parent
-    current = job_dir
+    relative_path = remote_relative_path(job_dir, remote_path)
+    relative_parent = PurePosixPath(relative_path).parent
+    job_path = PurePosixPath(job_dir).as_posix()
+    current = job_path
+    baseq = shlex.quote(job_path)
     for component in relative_parent.parts:
         if component == ".":
             continue
         current = current.rstrip("/") + "/" + component
         q = shlex.quote(current)
-        baseq = shlex.quote(job_dir)
         cmd = (
             "set -eu; umask 077; "
             f"base=$(realpath -e {baseq}); "
