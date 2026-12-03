@@ -19,6 +19,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
+from urllib.parse import quote
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -1174,17 +1176,222 @@ def operation_capabilities() -> dict[str, Any]:
     return response(
         "READY", operation="capabilities",
         capabilities={
-            "supported_operations": ["capabilities", "preflight", "prepare", "submit", "status", "reconcile", "collect"],
+            "supported_operations": ["capabilities", "preflight", "prepare", "validate_input", "submit", "status", "reconcile", "collect"],
             "authorization": {"required": True, "authorization_fields": ["authorization_ref", "package_sha256", "calculation_operation"],
                               "additional_gate": "interactive local confirmation of the exact package SHA-256", "noninteractive_submission": "DENIED"},
-            "side_effect_policy": {"preflight": "read-only", "prepare": "creates an opaque private directory and stages only explicitly listed files",
-                                   "submit": "explicit authorization plus local interactive confirmation; one Slurm submission",
+            "side_effect_policy": {"preflight": "read-only identity and workspace check",
+                                   "prepare": "creates an opaque private directory and stages only explicitly listed files; writes the existing job-record intent; never submits",
+                                   "validate_input": "stages only the exact input/dependency manifest into a private temporary workspace, runs CP2K --version and --check, and removes that workspace; never writes a job record or submits",
+                                   "submit": "requires digest-bound existing authorization plus local interactive confirmation; one Slurm submission; noninteractive invocation is denied",
                                    "status": "read-only scheduler sync through the existing job-record helper",
                                    "reconcile": "read-only exact Slurm comment lookup; never resubmits",
                                    "collect": "retrieves only selected outputs and verifies SHA-256"},
             "local_configuration_required": ["backend_local.project_root", "<project>/.agents/skills/bscc-a-hpc-workflow/.hpc/callable-config.json"],
         },
     )
+
+
+def do_preflight_environment(request: dict[str, Any]) -> dict[str, Any]:
+    """Read-only connection and mandatory workspace check used before input validation."""
+    config, ssh_exe, _ = ssh_defaults(request)
+    command = (
+        "set -eu; "
+        f"test \"$(id -un)\" = {shlex.quote(EXPECTED_REMOTE_USER)}; "
+        f"root=$(realpath -e {shlex.quote(REMOTE_ROOT)}); "
+        f"test \"$root\" = {shlex.quote(REMOTE_ROOT)}; "
+        "printf 'BEILONG_IDENTITY_OK\\n'"
+    )
+    result = remote_command(config, ssh_exe, command)
+    require_remote_success(result, "BeiLong connection/workspace preflight")
+    return response("READY", diagnostics=[])
+
+
+def create_validation_workspace(workspace: str, config: str, ssh_exe: str) -> None:
+    rootq = shlex.quote(REMOTE_ROOT)
+    targetq = shlex.quote(workspace)
+    temp_root = REMOTE_ROOT + "/hpc/tmp"
+    temp_root_q = shlex.quote(temp_root)
+    command = (
+        "set -eu; umask 077; "
+        f"root=$(realpath -e {rootq}); test \"$root\" = {rootq}; "
+        f"hpc={shlex.quote(REMOTE_ROOT + '/hpc')}; "
+        "if [ -L \"$hpc\" ]; then echo 'hpc root is a symlink' >&2; exit 45; fi; "
+        "if [ ! -e \"$hpc\" ]; then mkdir -m 700 \"$hpc\"; fi; "
+        "hpc_real=$(realpath -e \"$hpc\"); test \"$hpc_real\" = \"$hpc\"; "
+        f"tmp_root={temp_root_q}; "
+        "if [ -L \"$tmp_root\" ]; then echo 'validation tmp root is a symlink' >&2; exit 45; fi; "
+        "if [ ! -e \"$tmp_root\" ]; then mkdir -m 700 \"$tmp_root\"; fi; "
+        "tmp_real=$(realpath -e \"$tmp_root\"); test \"$tmp_real\" = \"$tmp_root\"; "
+        f"target={targetq}; "
+        "if [ -e \"$target\" ] || [ -L \"$target\" ]; then echo 'validation workspace collision' >&2; exit 46; fi; "
+        "mkdir -m 700 \"$target\"; "
+        "target_real=$(realpath -e \"$target\"); "
+        "case \"$target_real/\" in \"$tmp_real/\"*) ;; *) echo 'validation workspace escaped tmp root' >&2; exit 45;; esac; "
+        "test \"$target_real\" = \"$target\""
+    )
+    result = remote_command(config, ssh_exe, command)
+    require_remote_success(result, "Create isolated validation workspace")
+
+
+def cleanup_validation_workspace(workspace: str, config: str, ssh_exe: str) -> None:
+    """Delete only the exact temporary directory created by this validation call."""
+    targetq = shlex.quote(workspace)
+    rootq = shlex.quote(REMOTE_ROOT + "/hpc/tmp")
+    command = (
+        "set -eu; "
+        f"root=$(realpath -e {rootq}) || exit 0; "
+        f"target={targetq}; "
+        "if [ -L \"$target\" ] || [ ! -d \"$target\" ]; then exit 0; fi; "
+        "target_real=$(realpath -e \"$target\") || exit 0; "
+        "test \"$target_real\" = \"$target\" || exit 0; "
+        "case \"$target_real/\" in \"$root/\"*) rm -rf -- \"$target_real\";; *) exit 45;; esac"
+    )
+    try:
+        result = remote_command(config, ssh_exe, command, timeout=25)
+        if result.returncode != 0:
+            stderr("VALIDATION_TEMP_CLEANUP_FAILED: temporary validation workspace was not confirmed removed")
+    except Exception as exc:
+        # Cleanup failure is reported on stderr and never turns a validated
+        # input into a calculation/submission failure. The path remains inside
+        # the dedicated temp namespace for a later local inspection.
+        stderr("VALIDATION_TEMP_CLEANUP_FAILED: " + redact_message(str(exc)))
+
+
+def parse_marked_output(raw: str, begin: str, end: str) -> str:
+    match = re.search(
+        rf"(?:^|\n){re.escape(begin)}\r?\n(.*?)(?:\r?\n){re.escape(end)}(?:\r?\n|$)",
+        raw, re.DOTALL,
+    )
+    return match.group(1).strip() if match else ""
+
+
+def summarize_cp2k_check_output(raw: str, success: bool, return_code: int) -> str:
+    if success:
+        return "SUCCESS, the input could be parsed correctly."
+    # Do not echo an input deck, its scientific values, or machine paths back
+    # through the orchestration envelope. Keep a typed summary only.
+    markers = [line.strip() for line in raw.splitlines()
+               if re.search(r"\b(ERROR|FATAL|ABORT|NOT parsed|NOT correct)\b", line, re.I)]
+    detail = " | ".join(markers[:3])
+    if detail:
+        return f"CP2K --check failed (exit={return_code}): {redact_message(detail)[:600]}"
+    return f"CP2K --check did not produce its success marker (exit={return_code})."
+
+
+def do_validate_input(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any]:
+    """Run CP2K --version and --check in a disposable, private remote workspace.
+
+    This operation does not create a job record, render a Slurm script, invoke a
+    scheduler command or submit calculation work.
+    """
+    validate_invocation(request)
+    config, ssh_exe, scp_exe = ssh_defaults(request)
+    profile = package["resource_profile"]
+    expected_version = package["expected_cp2k_version"]
+    primary = package["_file_by_remote"][package["primary_input"]]
+    token = uuid.uuid4().hex
+    workspace = f"{REMOTE_ROOT}/hpc/tmp/validate-{token}"
+    created = False
+    raw = ""
+    try:
+        create_validation_workspace(workspace, config, ssh_exe)
+        created = True
+        for item in package["files"]:
+            remote = safe_remote_join(workspace, item["remote_path"])
+            upload_one(item["local_path"], remote, workspace, config, ssh_exe, scp_exe, item["sha256"])
+
+        deck_parent = PurePosixPath(primary["remote_path"]).parent
+        deck_name = PurePosixPath(primary["remote_path"]).name
+        deck_directory = "" if str(deck_parent) == "." else str(deck_parent)
+        cwd = workspace if not deck_directory else safe_remote_join(workspace, deck_directory)
+        workspace_q = shlex.quote(workspace)
+        cwd_q = shlex.quote(cwd)
+        temp_root_q = shlex.quote(REMOTE_ROOT + "/hpc/tmp")
+        executable_q = shlex.quote(profile["executable"])
+        module_q = shlex.quote(profile["module"])
+        deck_q = shlex.quote(deck_name)
+        command = (
+            "set -eo pipefail; umask 077; "
+            f"tmp_root=$(realpath -e {temp_root_q}); "
+            f"work=$(realpath -e {workspace_q}); "
+            "case \"$work/\" in \"$tmp_root/\"*) ;; *) echo 'validation workspace escaped tmp root' >&2; exit 45;; esac; "
+            f"cd -- {cwd_q}; "
+            "source /public1/soft/modules/module.sh; "
+            f"module load {module_q}; "
+            f"exe=$(command -v {executable_q}) || {{ echo 'configured CP2K executable not found after module load' >&2; exit 47; }}; "
+            "exe_real=$(readlink -f -- \"$exe\"); test -x \"$exe_real\"; "
+            "exe_sha=$(sha256sum -- \"$exe_real\" | awk '{print $1}'); "
+            "set +e; "
+            "version_output=$(\"$exe_real\" --version 2>&1); version_rc=$?; "
+            f"check_output=$(\"$exe_real\" --check -i {deck_q} 2>&1); check_rc=$?; "
+            "set -e; "
+            "printf '\\n__BEILONG_EXE_SHA256_BEGIN\\n%s\\n__BEILONG_EXE_SHA256_END\\n' \"$exe_sha\"; "
+            "printf '__BEILONG_VERSION_RC=%s\\n' \"$version_rc\"; "
+            "printf '__BEILONG_VERSION_BEGIN\\n%s\\n__BEILONG_VERSION_END\\n' \"$version_output\"; "
+            "printf '__BEILONG_CHECK_RC=%s\\n' \"$check_rc\"; "
+            "printf '__BEILONG_CHECK_BEGIN\\n%s\\n__BEILONG_CHECK_END\\n' \"$check_output\"; "
+            "if [ \"$version_rc\" -ne 0 ] || [ \"$check_rc\" -ne 0 ]; then exit 48; fi"
+        )
+        result = remote_command(config, ssh_exe, command, timeout=180)
+        raw = result.stdout or ""
+        if result.returncode not in {0, 48}:
+            detail = result.stderr or result.stdout or "no diagnostic"
+            raise InterfaceError("CP2K_VALIDATION_REMOTE_FAILED", f"Remote CP2K validation command failed: {redact_message(detail)[:600]}", EXIT_REMOTE)
+
+        version_rc_match = re.search(r"__BEILONG_VERSION_RC=(\d+)", raw)
+        check_rc_match = re.search(r"__BEILONG_CHECK_RC=(\d+)", raw)
+        exe_sha = parse_marked_output(raw, "__BEILONG_EXE_SHA256_BEGIN", "__BEILONG_EXE_SHA256_END")
+        version_text = parse_marked_output(raw, "__BEILONG_VERSION_BEGIN", "__BEILONG_VERSION_END")
+        check_text = parse_marked_output(raw, "__BEILONG_CHECK_BEGIN", "__BEILONG_CHECK_END")
+        if not version_rc_match or not check_rc_match or not SHA_RE.fullmatch(exe_sha):
+            raise InterfaceError("CP2K_VALIDATION_RECEIPT_INVALID", "Remote validation did not return version, executable digest and check receipts", EXIT_REMOTE)
+        version_rc = int(version_rc_match.group(1))
+        check_rc = int(check_rc_match.group(1))
+        version_match = re.search(r"CP2K\s+version\s+([0-9]+(?:\.[0-9]+){1,2})", version_text, re.I)
+        if not version_match:
+            version_match = re.search(r"\b([0-9]{4}\.[0-9]+(?:\.[0-9]+)?)\b", version_text)
+        observed_version = version_match.group(1) if version_match else ""
+        version_evidence_lines = [line.strip() for line in version_text.splitlines()
+                                  if "cp2k" in line.lower() or observed_version in line]
+        version_evidence = " | ".join(version_evidence_lines[:3])[:800]
+        if version_rc != 0 or not observed_version:
+            raise InterfaceError("CP2K_VERSION_UNVERIFIED", "Unable to establish the loaded CP2K executable version", EXIT_BLOCKED)
+        if observed_version != expected_version:
+            raise InterfaceError("CP2K_VERSION_MISMATCH", f"Configured CP2K version {expected_version} does not match loaded version {observed_version}", EXIT_BLOCKED)
+        success_marker = re.search(r"SUCCESS,\s*the input could be parsed correctly", check_text, re.I)
+        check_ok = check_rc == 0 and success_marker is not None
+        if not check_ok:
+            summary = summarize_cp2k_check_output(check_text, False, check_rc)
+            return response(
+                "BLOCKED", operation="validate_input", invocation_id=request.get("invocation", {}).get("invocation_id"),
+                package_sha256=package["package_sha256"],
+                validation={
+                    "cp2k_version": observed_version,
+                    "cp2k_version_evidence": version_evidence,
+                    "cp2k_executable_path": f"module://{quote(profile['module'], safe='')}/{quote(profile['executable'], safe='')}",
+                    "cp2k_executable_sha256": exe_sha,
+                    "cp2k_check_status": "failed",
+                    "cp2k_check_output": summary,
+                },
+                diagnostics=[{"code": "CP2K_CHECK_FAILED", "message": summary}],
+            )
+        return response(
+            "VALIDATED", operation="validate_input", invocation_id=request.get("invocation", {}).get("invocation_id"),
+            package_sha256=package["package_sha256"],
+            input_digests=[{k: x[k] for k in ("artifact_id", "format_id", "role", "sha256", "size_bytes")} for x in package["files"]],
+            validation={
+                "cp2k_version": observed_version,
+                "cp2k_version_evidence": version_evidence,
+                "cp2k_executable_path": f"module://{quote(profile['module'], safe='')}/{quote(profile['executable'], safe='')}",
+                "cp2k_executable_sha256": exe_sha,
+                "cp2k_check_status": "passed",
+                "cp2k_check_output": summarize_cp2k_check_output(check_text, True, check_rc),
+            },
+            diagnostics=[],
+        )
+    finally:
+        if created:
+            cleanup_validation_workspace(workspace, config, ssh_exe)
 
 
 def do_preflight(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any]:
@@ -1658,11 +1865,18 @@ def execute(shared_request: dict[str, Any]) -> dict[str, Any]:
     if operation == "capabilities":
         return operation_capabilities()
     package = None
-    if operation in {"preflight", "prepare", "submit"}:
-        package = validate_package(internal)
-        if operation == "preflight":
+    if operation == "preflight":
+        if internal.get("package"):
+            package = validate_package(internal)
             result = do_preflight(internal, package)
-        elif operation == "prepare":
+        else:
+            result = do_preflight_environment(internal)
+    elif operation == "validate_input":
+        package = validate_package(internal)
+        result = do_validate_input(internal, package)
+    elif operation in {"prepare", "submit"}:
+        package = validate_package(internal)
+        if operation == "prepare":
             result = do_prepare(internal, package)
         else:
             result = do_submit(internal, package)
@@ -1685,7 +1899,7 @@ def execute(shared_request: dict[str, Any]) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("capabilities", "preflight", "prepare", "submit", "status", "reconcile", "collect"))
+    parser.add_argument("operation", choices=("capabilities", "preflight", "prepare", "validate_input", "submit", "status", "reconcile", "collect"))
     parser.add_argument("--request", required=False, help="Path to one versioned JSON request file, or '-' for stdin")
     args = parser.parse_args(argv)
     try:
