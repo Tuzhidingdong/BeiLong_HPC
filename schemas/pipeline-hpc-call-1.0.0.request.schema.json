@@ -166,7 +166,13 @@
         },
         "package_sha256": {
           "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Canonical hash of the selected case execution manifest; distinct from parent_package_sha256 for USER_SUPPLIED workflows."
+        },
+        "parent_package_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Digest of the entire user-confirmed immutable source package; not used as the per-case execution manifest digest."
         },
         "calculation_operation": {
           "type": "string",
