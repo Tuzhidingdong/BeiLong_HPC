@@ -1674,6 +1674,12 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     ref = auth.get("authorization_ref")
     if not isinstance(ref, str) or not ref.strip():
         raise InterfaceError("AUTHORIZATION_REFERENCE_REQUIRED", "authorization_ref must identify the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)
+    # The user's authorization is for the source package. A backend-prepared
+    # runtime package may be a transformed child, so bind to its parent digest
+    # when present and otherwise to the package digest itself.
+    expected_package_digest = package.get("parent_package_sha256") or package.get("package_sha256")
+    if auth.get("package_sha256") != expected_package_digest:
+        raise InterfaceError("AUTHORIZATION_PACKAGE_MISMATCH", "Authorization must bind the exact package digest", EXIT_BLOCKED)
     if auth.get("calculation_operation") != package.get("calculation_operation"):
         raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "Authorization must bind the exact calculation operation", EXIT_BLOCKED)
 
