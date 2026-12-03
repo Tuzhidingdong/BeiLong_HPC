@@ -104,16 +104,6 @@
         "string",
         "null"
       ]
-    },
-    "backend_local": {
-      "type": "object",
-      "properties": {
-        "project_root": {
-          "type": "string",
-          "minLength": 1
-        }
-      },
-      "additionalProperties": false
     }
   },
   "$defs": {
