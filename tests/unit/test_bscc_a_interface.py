@@ -246,6 +246,40 @@ The offending line contained confidential coordinates
             api.verify_authorization(request, package)
         self.assertEqual(error.exception.code, "AUTHORIZATION_PACKAGE_MISMATCH")
 
+    def test_authorization_requires_all_three_streams_to_be_tty(self):
+        package = {"package_sha256": "a" * 64, "calculation_operation": "cp2k.geo_opt"}
+        request = {"execution_authorization": {
+            "authorization_ref": "approved-ref",
+            "package_sha256": "a" * 64,
+            "calculation_operation": "cp2k.geo_opt",
+        }}
+        stdin = mock.Mock()
+        stdin.isatty.return_value = True
+        stdout = mock.Mock()
+        stdout.isatty.return_value = False
+        stderr = mock.Mock()
+        stderr.isatty.return_value = True
+        with mock.patch.object(api.sys, "stdin", stdin), \
+             mock.patch.object(api.sys, "stdout", stdout), \
+             mock.patch.object(api.sys, "stderr", stderr):
+            with self.assertRaises(api.InterfaceError) as error:
+                api.verify_authorization(request, package)
+        self.assertEqual(error.exception.code, "INTERACTIVE_AUTHORIZATION_REQUIRED")
+
+    def test_request_file_path_with_spaces_and_unicode_is_supported(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / "目录 with spaces"
+            folder.mkdir()
+            request_path = folder / "请求 file.json"
+            request_path.write_text(json.dumps({
+                "contract_id": api.CONTRACT_ID,
+                "contract_version": api.CONTRACT_VERSION,
+                "backend_id": api.BACKEND_ID,
+                "operation": "capabilities",
+            }), encoding="utf-8")
+            parsed = api.load_request(str(request_path))
+        self.assertEqual(parsed["operation"], "capabilities")
+
     def test_private_connection_fields_are_rejected_from_request(self):
         with self.assertRaises(api.InterfaceError) as error:
             api.ssh_defaults({"connection": {"alias": "bscc-a", "ssh_config": "no"}})
