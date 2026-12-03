@@ -15,13 +15,14 @@ assert SPEC and SPEC.loader
 SPEC.loader.exec_module(api)
 
 class CallableInterfaceTests(unittest.TestCase):
-    def test_capabilities_are_local_and_fail_closed_for_noninteractive_submit(self):
+    def test_capabilities_are_local_and_submit_fails_closed_without_authorization_verifier(self):
         result = api.operation_capabilities()
         self.assertEqual(result["contract_id"], "pipeline-hpc-call")
         self.assertEqual(result["contract_version"], "1.0.0")
         self.assertIn("prepare", result["capabilities"]["supported_operations"])
         self.assertIn("validate_input", result["capabilities"]["supported_operations"])
-        self.assertEqual(result["capabilities"]["authorization"]["noninteractive_submission"], "DENIED")
+        self.assertEqual(result["capabilities"]["authorization"]["submission_blocker"], "AUTHORIZATION_RECEIPT_UNVERIFIABLE")
+        self.assertEqual(result["capabilities"]["authorization"]["verification"].split(":")[0], "UNAVAILABLE")
 
     def test_request_rejects_wrong_backend_and_contract_version(self):
         for field, value in (("backend_id", "ucas"), ("contract_version", "9.9")):
@@ -425,6 +426,49 @@ The offending line contained confidential coordinates
         with self.assertRaises(api.InterfaceError) as error:
             api.verify_authorization(request, package)
         self.assertEqual(error.exception.code, "AUTHORIZATION_PACKAGE_MISMATCH")
+
+    def test_submit_fails_before_script_mutation_or_any_remote_access_without_receipt(self):
+        with tempfile.TemporaryDirectory() as root:
+            project = Path(root)
+            package = self._prepared_internal_package(project)
+            invocation = {
+                "invocation_id": "inv-auth-before-remote",
+                "idempotency_ref": "idem-auth-before-remote",
+                "project_run_ref": "project-run",
+                "pipeline_run_ref": "workflow-run",
+                "pipeline_task_ref": "task",
+                "stage_ref": "submit",
+            }
+            key_hash = api.invocation_hash(invocation["idempotency_ref"])
+            folder = api.ledger_dir(project)
+            folder.mkdir(parents=True, exist_ok=True)
+            intent_path = api.intent_path(project, key_hash)
+            intent = api.make_intent(package, invocation, key_hash, api.make_job_dir(key_hash), "PREPARED")
+            api.RECORD.save(intent_path, intent)
+            request = {
+                "operation": "submit",
+                "invocation": invocation,
+                "execution_authorization": {
+                    "authorization_ref": "unverified-reference",
+                    "package_sha256": package["package_sha256"],
+                    "calculation_operation": package["calculation_operation"],
+                },
+            }
+            with (
+                mock.patch.object(api, "install_batch_script") as install_script,
+                mock.patch.object(api, "remote_sha") as remote_sha,
+                mock.patch.object(api, "remote_preflight") as remote_preflight,
+                mock.patch.object(api, "remote_command") as remote_command,
+                mock.patch.object(api.subprocess, "run") as subprocess_run,
+            ):
+                with self.assertRaises(api.InterfaceError) as error:
+                    api.do_submit(request, package)
+            self.assertEqual(error.exception.code, "AUTHORIZATION_RECEIPT_UNVERIFIABLE")
+            install_script.assert_not_called()
+            remote_sha.assert_not_called()
+            remote_preflight.assert_not_called()
+            remote_command.assert_not_called()
+            subprocess_run.assert_not_called()
 
     def test_submit_fails_closed_without_existing_verifiable_authorization_receipt(self):
         package = {"package_sha256": "a" * 64, "calculation_operation": "cp2k.geo_opt"}
