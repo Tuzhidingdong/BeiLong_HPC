@@ -2,3 +2,4 @@
 job-records/
 callable-config.json
 *.lock
+callable-scripts/
