@@ -27,7 +27,7 @@ CONTRACT_ID = "pipeline-hpc-call"
 CONTRACT_VERSION = "1.0.0"
 BACKEND_ID = "beilong"
 INTERFACE_VERSION = "1.0.0"
-WORKFLOW_REVISION = "bscc-a-hpc-workflow@f6581ae"
+WORKFLOW_REVISION = "bscc-a-hpc-workflow@callable-1.0.0"
 REMOTE_ROOT = "/public1/home/sc50837/wcl"
 REMOTE_JOBS = f"{REMOTE_ROOT}/hpc/jobs"
 REMOTE_LOGS = f"{REMOTE_ROOT}/hpc/logs"
@@ -111,6 +111,7 @@ def response(state: str, *, code: str = "OK", message: str = "", **fields: Any) 
         "job_reference": fields.pop("job_reference", None),
         "job_record_reference": fields.pop("job_record_reference", None),
         "outputs": _redact_value(fields.pop("outputs", []) or []),
+        "validation": fields.pop("validation", None),
         "capabilities": fields.pop("capabilities", None),
         "diagnostics": diagnostics,
     }
@@ -207,7 +208,7 @@ def load_request(path: str) -> dict[str, Any]:
     if request.get("backend_id") != BACKEND_ID:
         raise InterfaceError("BACKEND_MISMATCH", f"This executable only serves backend_id={BACKEND_ID}", EXIT_INVALID)
     operation = request.get("operation")
-    if operation not in {"capabilities", "preflight", "prepare", "submit", "status", "reconcile", "collect"}:
+    if operation not in {"capabilities", "preflight", "prepare", "validate_input", "submit", "status", "reconcile", "collect"}:
         raise InterfaceError("UNSUPPORTED_OPERATION", "Unsupported operation", EXIT_INVALID)
     return request
 
@@ -438,18 +439,12 @@ def contract_package_digest(package: dict[str, Any]) -> str:
                 raise InterfaceError("PACKAGE_MANIFEST_INVALID", f"{label} entries must be objects", EXIT_INVALID)
             result.append({key: item.get(key) for key in keys})
         return result
-    input_rows = project(inputs, ("artifact_id", "sha256", "format_id", "role"), "inputs")
-    dependency_rows = project(dependencies, ("reference", "sha256", "format_id", "role", "name"), "dependencies")
     identity = {
-        "contract_id": CONTRACT_ID,
-        "contract_version": CONTRACT_VERSION,
-        "backend_id": BACKEND_ID,
-        "package_id": str(package.get("package_id") or ""),
         "calculation_operation": str(package.get("calculation_operation") or ""),
         "resource_profile": str(package.get("resource_profile") or ""),
         "requested_outputs": sorted(str(x) for x in requested),
-        "inputs": sorted(input_rows, key=lambda row: (str(row.get("artifact_id") or ""), canonical_json(row))),
-        "dependencies": sorted(dependency_rows, key=lambda row: (str(row.get("reference") or ""), canonical_json(row))),
+        "inputs": project(inputs, ("artifact_id", "sha256", "format_id", "role"), "inputs"),
+        "dependencies": project(dependencies, ("reference", "sha256", "format_id", "role", "name"), "dependencies"),
     }
     return sha256_bytes(canonical_json(identity))
 
