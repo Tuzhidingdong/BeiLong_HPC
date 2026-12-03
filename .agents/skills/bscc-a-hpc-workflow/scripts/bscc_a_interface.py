@@ -1380,7 +1380,7 @@ def operation_capabilities() -> dict[str, Any]:
                                    "submit": "requires and verifies the existing digest-bound USER_SUPPLIED authorization record, validation report and exact selected case before any submission intent or sbatch call",
                                    "status": "read-only scheduler sync through the existing job-record helper",
                                    "reconcile": "read-only exact Slurm comment lookup; never resubmits",
-                                   "collect": "retrieves only selected outputs, verifies SHA-256 and returns a safe relative local locator"},
+                                   "collect": "retrieves only selected outputs, verifies remote/local SHA-256, retains the opaque output reference, and returns same-workstation local_path only for a regular non-symlink file"},
             "local_configuration_required": ["<project>/.agents/skills/bscc-a-hpc-workflow/.hpc/callable-config.json"],
         },
     )
