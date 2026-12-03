@@ -61,14 +61,24 @@ class CallableInterfaceTests(unittest.TestCase):
         self.assertIsNone(api.parse_slurm_duration("not-a-limit"))
         self.assertIsNone(api.parse_slurm_duration("UNLIMITED"))
 
-    def test_contract_digest_is_order_independent_for_input_manifest(self):
+    def test_contract_digest_matches_pipeline_identity_and_preserves_manifest_order(self):
         first = {"package_id": "pkg-a", "calculation_operation": "cp2k.geo_opt", "resource_profile": "approved",
                  "inputs": [
-                     {"artifact_id": "B", "sha256": "b"*64, "format_id": "inp", "role": "dependency", "backend_remote_path": "b.inp"},
-                     {"artifact_id": "A", "sha256": "a"*64, "format_id": "inp", "role": "primary_input", "backend_remote_path": "a.inp"}],
-                 "requested_outputs": []}
+                     {"artifact_id": "B", "sha256": "b"*64, "format_id": "inp", "role": "dependency"},
+                     {"artifact_id": "A", "sha256": "a"*64, "format_id": "inp", "role": "primary_input"}],
+                 "dependencies": [{"reference": "sha256:c", "sha256": "c"*64, "format_id": None, "role": "basis", "name": "BASIS"}],
+                 "requested_outputs": ["cp2k_output", "optimized_structure"]}
+        identity = {
+            "calculation_operation": first["calculation_operation"],
+            "resource_profile": first["resource_profile"],
+            "requested_outputs": sorted(first["requested_outputs"]),
+            "inputs": [{k: item.get(k) for k in ("artifact_id", "sha256", "format_id", "role")} for item in first["inputs"]],
+            "dependencies": [{k: item.get(k) for k in ("reference", "sha256", "format_id", "role", "name")} for item in first["dependencies"]],
+        }
+        expected = api.sha256_bytes(api.canonical_json(identity))
+        self.assertEqual(api.contract_package_digest(first), expected)
         second = dict(first, inputs=list(reversed(first["inputs"])))
-        self.assertEqual(api.contract_package_digest(first), api.contract_package_digest(second))
+        self.assertNotEqual(api.contract_package_digest(first), api.contract_package_digest(second))
 
     def test_authorization_must_bind_exact_digest_and_operation(self):
         package = {"package_sha256": "a"*64, "calculation_operation": "cp2k.geo_opt"}
