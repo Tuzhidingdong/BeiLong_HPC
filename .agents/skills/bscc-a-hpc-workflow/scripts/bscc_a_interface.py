@@ -807,7 +807,7 @@ def install_batch_script(package: dict[str, Any], key_hash: str) -> None:
     if hpc_root.is_symlink() or (hpc_root.exists() and not hpc_root.is_dir()):
         raise InterfaceError("LOCAL_HPC_ROOT_INVALID", "The ignored local .hpc path must be a real directory, not a symlink", EXIT_BLOCKED)
     if not hpc_root.exists():
-        hpc_root.mkdir(mode=0o700)
+        hpc_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     script_root = hpc_root / "callable-scripts"
     if script_root.is_symlink() or (script_root.exists() and not script_root.is_dir()):
         raise InterfaceError("LOCAL_SCRIPT_ROOT_INVALID", "The generated-script directory must be a real directory, not a symlink", EXIT_BLOCKED)
