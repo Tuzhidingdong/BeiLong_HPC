@@ -26,6 +26,35 @@ class CallableInterfaceTests(unittest.TestCase):
         self.assertEqual(authorization["verification"].split(":")[0], "AVAILABLE")
         self.assertIn("not cryptographically authenticated", authorization["identity_trust"])
 
+    def test_shared_request_preserves_existing_authorization_digest_and_receipt(self):
+        receipt = {
+            "source_kind": "USER_SUPPLIED",
+            "authorization_id": "usa-test",
+            "authorization_digest": "b" * 64,
+            "package_digest": "a" * 64,
+            "case_id": "case-m2",
+        }
+        authorization = {
+            "authorization_ref": "usa-test",
+            "authorization_digest": "b" * 64,
+            "package_sha256": "a" * 64,
+            "calculation_operation": "cp2k.geo_opt",
+            "receipt": receipt,
+        }
+        request = {
+            "operation": "status",
+            "invocation_id": "inv-test",
+            "idempotency_key": "idem-test",
+            "pipeline_reference": {"task_id": "task-test"},
+            "authorization": authorization,
+        }
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(
+            api, "installed_project_root", return_value=Path(temp)
+        ):
+            internal = api.normalize_shared_request(request)
+        self.assertEqual(internal["execution_authorization"]["authorization_digest"], "b" * 64)
+        self.assertEqual(internal["execution_authorization"]["receipt"], receipt)
+
     def test_request_rejects_wrong_backend_and_contract_version(self):
         for field, value in (("backend_id", "ucas"), ("contract_version", "9.9")):
             payload = {"contract_id": api.CONTRACT_ID, "contract_version": api.CONTRACT_VERSION,
