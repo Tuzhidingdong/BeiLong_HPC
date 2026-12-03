@@ -54,7 +54,7 @@ def utc_now() -> str:
 
 
 def canonical_json(value: Any) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
 def sha256_bytes(value: bytes) -> str:
@@ -1390,12 +1390,10 @@ def summarize_cp2k_check_output(raw: str, success: bool, return_code: int) -> st
         return "SUCCESS, the input could be parsed correctly."
     # Do not echo an input deck, its scientific values, or machine paths back
     # through the orchestration envelope. Keep a typed summary only.
-    markers = [line.strip() for line in raw.splitlines()
-               if re.search(r"\b(ERROR|FATAL|ABORT|NOT parsed|NOT correct)\b", line, re.I)]
-    detail = " | ".join(markers[:3])
-    if detail:
-        return f"CP2K --check failed (exit={return_code}): {redact_message(detail)[:600]}"
-    return f"CP2K --check did not produce its success marker (exit={return_code})."
+    # Do not return parser lines: they can quote scientific input values,
+    # coordinates or absolute software/input paths. The local operator can
+    # re-run this read-only check locally to obtain detailed diagnostics.
+    return f"CP2K --check did not produce its success marker (exit={return_code}); detailed parser output stays local to the BeiLong session."
 
 
 def do_validate_input(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any]:
@@ -1414,6 +1412,15 @@ def do_validate_input(request: dict[str, Any], package: dict[str, Any]) -> dict[
     created = False
     raw = ""
     try:
+        identity_command = (
+            "set -eu; "
+            f"test \"$(id -un)\" = {shlex.quote(EXPECTED_REMOTE_USER)}; "
+            f"root=$(realpath -e {shlex.quote(REMOTE_ROOT)}); "
+            f"test \"$root\" = {shlex.quote(REMOTE_ROOT)}; "
+            "printf 'BEILONG_IDENTITY_OK\\n'"
+        )
+        identity_result = remote_command(config, ssh_exe, identity_command)
+        require_remote_success(identity_result, "BeiLong validation identity/workspace preflight")
         create_validation_workspace(workspace, config, ssh_exe)
         created = True
         for item in package["files"]:
@@ -1471,9 +1478,9 @@ def do_validate_input(request: dict[str, Any], package: dict[str, Any]) -> dict[
         if not version_match:
             version_match = re.search(r"\b([0-9]{4}\.[0-9]+(?:\.[0-9]+)?)\b", version_text)
         observed_version = version_match.group(1) if version_match else ""
-        version_evidence_lines = [line.strip() for line in version_text.splitlines()
-                                  if "cp2k" in line.lower() or observed_version in line]
-        version_evidence = " | ".join(version_evidence_lines[:3])[:800]
+        # Return a normalized version receipt, not raw executable output that
+        # could disclose the module installation path.
+        version_evidence = f"CP2K version {observed_version}" if observed_version else ""
         if version_rc != 0 or not observed_version:
             raise InterfaceError("CP2K_VERSION_UNVERIFIED", "Unable to establish the loaded CP2K executable version", EXIT_BLOCKED)
         if observed_version != expected_version:
