@@ -98,44 +98,47 @@ These are observations, not a permanent guarantee. Refresh the target partition'
 
 ## Direct callable interface for Pipeline
 
-The installed Skill now has a direct local Python entry point at \`scripts/bscc_a_interface.py\`. Pipeline calls that executable directly; do not route the production path through OpenCode, Antigravity, a chat Agent, or a second scheduler wrapper. The interface delegates to this Skill's existing policies and \`bscc_a_job_record.py\` ledger.
+The installed Skill exposes a direct local Python entry point at `scripts/bscc_a_interface.py`. Pipeline invokes this executable directly; the production call path does not use OpenCode, Antigravity, a chat Agent or a second scheduler wrapper. The interface delegates to this Skill's BeiLong-specific policies and existing `bscc_a_job_record.py` record machinery.
 
-See [the versioned callable-interface contract](../../../docs/callable-interface.md), [request schema](../../../schemas/pipeline-hpc-call-1.0.0.request.schema.json), and [response schema](../../../../schemas/pipeline-hpc-call-1.0.0.response.schema.json).
+See the [callable-interface contract](../../../docs/callable-interface.md), [request schema](../../../schemas/pipeline-hpc-call-1.0.0.request.schema.json) and [response schema](../../../schemas/pipeline-hpc-call-1.0.0.response.schema.json).
 
 ### Invocation
 
-Configure the command as an argv array: Python executable + absolute path to the installed \`scripts/bscc_a_interface.py\`. Append the operation and a private JSON request file; never construct a shell command string.
+Configure the executable as an argv array containing the local Python executable and the absolute path to the installed script. Append the operation and private JSON request path; never construct a shell command string.
 
-\`\`\`powershell
+```powershell
 $Python = (Get-Command python -ErrorAction Stop).Source
 $Skill = ".agents\skills\bscc-a-hpc-workflow"
 & $Python "$Skill\scripts\bscc_a_interface.py" capabilities
 & $Python "$Skill\scripts\bscc_a_interface.py" preflight --request "$RequestFile"
-\`\`\`
+& $Python "$Skill\scripts\bscc_a_interface.py" validate_input --request "$RequestFile"
+```
 
-The executable supports \`capabilities\`, \`preflight\`, \`prepare\`, \`submit\`, \`status\`, \`reconcile\`, and \`collect\`. Each invocation writes one JSON response object to stdout and diagnostics to stderr. Use the shared \`pipeline-hpc-call/1.0.0\` envelope. BeiLong-specific local fields are \`backend_local.project_root\`, each input's \`local_path\` and \`backend_remote_path\`, and \`package.backend_options\`; the complete contract defines digest calculation and all fields.
+Supported operations are `capabilities`, `preflight`, `validate_input`, `prepare`, `submit`, `status`, `reconcile` and `collect`. Every operation except `capabilities` receives one JSON request file. The CLI writes one response object to stdout and diagnostics to stderr. Keep requests private because they contain local file paths.
 
 ### Local resource-profile configuration
 
-The request passes a backend-owned profile ID, not resource numbers. Copy \`templates/project-config/callable-config.example.json\` to the active project's ignored local path:
+The request carries a backend-owned resource-profile identifier, not raw Slurm numbers. Copy `templates/project-config/callable-config.example.json` to the ignored active-project file:
 
-\`\`\`text
+```text
 <project>/.agents/skills/bscc-a-hpc-workflow/.hpc/callable-config.json
-\`\`\`
+```
 
-Populate only resource profiles that have been approved and validated for the selected software/workload. The example intentionally has no defaults. This file is excluded by \`.hpc/.gitignore\`; never commit local resource settings, SSH configuration, credentials, account/QoS or private paths. Do not pass account/QoS/resource values from Pipeline.
+For CP2K input validation, the selected local profile must define `software`, the exact `module`, `executable` and `expected_cp2k_version`. For prepare/submit it additionally needs approved `partition`, `nodes`, `ntasks`, `cpus_per_task`, `memory`, `time`, optional `account`/`qos`/`gres`, `application_check`, allowed output mappings, and `launch_command_template`. The example intentionally has no guessed defaults.
+
+Only these paths/settings are read locally by BeiLong. Do not pass SSH config, credentials, account/QoS or resource numbers from Pipeline. The `.hpc/.gitignore` excludes the callable configuration, local job records, generated `callable-scripts/` and lock files.
 
 ### Operation and safety rules
 
-- \`preflight\` is read-only: no job record, directory, upload or submission.
-- \`prepare\` stages only the explicit, checksum-verified manifest and writes an intent into the existing job-record ledger. It never calls \`sbatch\`.
-- \`submit\` requires an authorization object bound to the exact package SHA-256 and calculation operation. The current Skill has no machine-verifiable authorization API, so this version also requires interactive local TTY confirmation of \`SUBMIT <sha256>\`. Non-interactive submission is denied and advertised in \`capabilities\`. Do not remove this gate or treat a caller-provided string/boolean as proof until an authoritative approval contract is defined.
-- If the submit response is interrupted after the submission boundary, the existing intent is marked \`SUBMISSION_UNKNOWN\`. Call \`reconcile\` with the prepared reference; it searches only the exact opaque Slurm comment and never resubmits. A repeated submit is blocked.
-- \`COMPLETED\` requires scheduler completion, zero exit code, the normal application marker and expected output checks. Scheduler-only completion remains \`BLOCKED\`.
-- \`collect\` retrieves only requested outputs, verifies SHA-256, and never overwrites a differing local file.
-- No operation modifies the default SSH config, deletes remote data, cancels jobs, or touches the existing Pipeline #225 calculation package/run.
+- `preflight` is read-only and can run without a package; it verifies the local BeiLong connection identity and fixed remote workspace boundary.
+- `validate_input` stages the exact deck and dependency files into a mode-700 temporary directory under the BeiLong workspace, verifies their SHA-256, loads the configured CP2K module, captures `--version` and executable SHA-256, runs `--check -i` and removes only that temporary directory. It never creates a durable job record, renders a Slurm script or submits work.
+- `prepare` rechecks local inputs, renders a privacy-safe Slurm script from the BeiLong-local template and resource profile, selectively uploads inputs/dependencies/script with SHA-256 verification, and writes an intent into the existing job-record directory. It never calls `sbatch`.
+- `submit` rechecks staged digests and live partition policy. It requires an authorization reference bound to the exact package SHA-256 and calculation operation, plus interactive local TTY confirmation of `SUBMIT <sha256>`. Noninteractive submission is deliberately denied until the existing user-authorization mechanism exposes a verifiable machine handoff.
+- Before calling `sbatch`, the intent is persisted as `SUBMISSION_UNKNOWN`. A timeout/lost response can only be resolved with `reconcile`; no repeated submit is allowed.
+- `status` uses the existing BeiLong job-record synchronization helper and application checks. `collect` retrieves only selected outputs and verifies SHA-256 without overwriting differing local files.
+- No operation changes the default SSH config, deletes existing remote data, cancels jobs or touches Pipeline Issue #225.
 
-Exit codes: \`0\` success, \`2\` invalid request, \`3\` blocked by policy/authorization, \`4\` remote operation failure, \`5\` submission outcome unknown (reconcile only), \`6\` unexpected local/internal failure.
+The response and typed states are documented in [docs/callable-interface.md](../../../docs/callable-interface.md). Exit codes: `0` success; `2` invalid request; `3` policy/authorization block; `4` remote operation failure; `5` submission outcome unknown (reconcile only); `6` unexpected local/internal failure.
 
 ## Task routing
 
