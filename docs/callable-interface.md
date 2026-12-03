@@ -38,7 +38,7 @@ Exit codes:
 | 5 | Submission outcome unknown; call `reconcile` only |
 | 6 | Unexpected local/internal failure |
 
-A nonzero exit is still accompanied by one structured JSON response, except when Python cannot start the CLI at all.
+A nonzero exit is still accompanied by one structured JSON response, except when Python cannot start the CLI at all. A structured `BLOCKED`/`UNAVAILABLE` response exits 3, `FAILED` exits 4, and `SUBMISSION_UNKNOWN` exits 5; callers must inspect the typed state and diagnostics in the JSON body.
 
 ## Operations
 
@@ -66,7 +66,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-cli = Path(r"<active-project>\\.agents\\skills\\bscc-a-hpc-workflow\\scripts\\bscc_a_interface.py")
+project = Path("<active-project>")
+cli = project / ".agents" / "skills" / "bscc-a-hpc-workflow" / "scripts" / "bscc_a_interface.py"
 
 def call(operation: str, request_file: Path | None = None) -> dict:
     argv = [sys.executable, str(cli), operation]
