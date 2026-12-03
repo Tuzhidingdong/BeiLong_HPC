@@ -1730,16 +1730,28 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     binding = authorization_record.get("execution_binding")
     if not isinstance(binding, dict):
         raise InterfaceError("AUTHORIZATION_BINDING_INVALID", "Authorization record has no execution binding", EXIT_BLOCKED)
+    execution_target = report.get("execution_target")
+    report_structure = report.get("structure")
+    binding_resources = binding.get("resources")
     if (
-        authorization_record.get("binding_digest") != sha256_bytes(canonical_json(binding))
+        not isinstance(execution_target, dict)
+        or not isinstance(report_structure, dict)
+        or not isinstance(binding_resources, dict)
+        or authorization_record.get("actor") in (None, "")
+        or authorization_record.get("confirmed_at") in (None, "")
+        or authorization_record.get("scientific_review") != "NOT_ASSESSED"
+        or authorization_record.get("model_approval") != "NOT_CREATED"
+        or authorization_record.get("binding_digest") != sha256_bytes(canonical_json(binding))
         or binding.get("package_digest") != receipt.get("package_digest")
         or binding.get("validation_report_digest") != report_digest
         or binding.get("runtime_config_sha256") != receipt.get("runtime_config_sha256")
         or binding.get("backend") != BACKEND_ID
-        or report.get("execution_target", {}).get("backend") != BACKEND_ID
-        or binding.get("resources") != report.get("execution_target", {}).get("resources")
-        or str((binding.get("resources") or {}).get("profile") or "") != str(receipt.get("resource_profile"))
+        or execution_target.get("backend") != BACKEND_ID
+        or binding_resources != execution_target.get("resources")
+        or str(binding_resources.get("profile") or "") != str(receipt.get("resource_profile"))
         or binding.get("cp2k_version") != report.get("target_cp2k_version")
+        or binding.get("structure_sha256") != report_structure.get("sha256")
+        or binding.get("structure_target_id") != report.get("structure_target_id")
     ):
         raise InterfaceError("AUTHORIZATION_BINDING_MISMATCH", "Authorization is not bound to this backend, resource profile, runtime and validation report", EXIT_BLOCKED)
 
