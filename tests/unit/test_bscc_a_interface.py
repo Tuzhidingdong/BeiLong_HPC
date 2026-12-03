@@ -105,7 +105,7 @@ class CallableInterfaceTests(unittest.TestCase):
         return {
             "resource_profile": self._sample_profile(),
             "executable": "cp2k.psmp",
-            "primary_input": "files/输入 deck 名称.inp",
+            "primary_input": "files/input.inp",
             "application_check": {
                 "stdout": "logs/cp2k.out",
                 "success_marker": "PROGRAM ENDED AT",
@@ -141,7 +141,7 @@ class CallableInterfaceTests(unittest.TestCase):
             "resource_profile": self._sample_profile(),
             "files": rows,
             "_file_by_remote": {x["remote_path"]: x for x in rows},
-            "primary_input": "files/input.inp",
+            "primary_input": "files/输入 deck 名称.inp",
             "batch_script": "scripts/job.slurm",
             "calculation_operation": "cp2k.geo_opt",
             "software": "cp2k",
@@ -213,7 +213,7 @@ The offending line contained confidential coordinates
             digest = api.sha256_file(deck)
             item = {
                 "local_path": str(deck),
-                "remote_path": "files/input.inp",
+                "remote_path": "files/输入 deck 名称.inp",
                 "sha256": digest,
                 "size_bytes": deck.stat().st_size,
                 "artifact_id": "artifact-input",
@@ -226,7 +226,7 @@ The offending line contained confidential coordinates
                 "package_sha256": "a" * 64,
                 "calculation_operation": "cp2k.validate_input",
                 "expected_cp2k_version": "2025.2",
-                "primary_input": "files/input.inp",
+                "primary_input": "files/输入 deck 名称.inp",
                 "files": [item],
                 "_file_by_remote": {"files/输入 deck 名称.inp": item},
             })
