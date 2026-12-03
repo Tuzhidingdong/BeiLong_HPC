@@ -422,6 +422,7 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
             raise InterfaceError("INVALID_AUTHORIZATION", "authorization must be an object", EXIT_INVALID)
         internal["execution_authorization"] = {
             "authorization_ref": auth.get("authorization_ref"),
+            "authorization_digest": auth.get("authorization_digest"),
             "package_sha256": auth.get("package_sha256"),
             "calculation_operation": auth.get("calculation_operation"),
             "receipt": auth.get("receipt"),
