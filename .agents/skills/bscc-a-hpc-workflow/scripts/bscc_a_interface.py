@@ -298,33 +298,55 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
             raise InterfaceError("BACKEND_CONFIG_INVALID", f"Resource profile {profile_id!r} must be an object", EXIT_BLOCKED)
 
         files = []
-        seen_remote = set()
         input_groups = [("input", package.get("inputs", [])), ("dependency", package.get("dependencies", []))]
+        resolved_groups = []
+        all_paths = []
         for group_name, rows in input_groups:
             if not isinstance(rows, list):
                 raise InterfaceError("PACKAGE_FILE_LIST_INVALID", f"package.{group_name}s must be an array", EXIT_INVALID)
+            resolved_rows = []
             for index, item in enumerate(rows):
                 if not isinstance(item, dict):
                     raise InterfaceError("PACKAGE_FILE_ENTRY_INVALID", f"package.{group_name}s[{index}] must be an object", EXIT_INVALID)
                 local_path = item.get("local_path")
-                digest = item.get("sha256")
-                role = item.get("role") or ("primary_input" if group_name == "input" and index == 0 else "dependency")
-                artifact_id = item.get("artifact_id") or item.get("reference") or ("sha256:" + str(digest or ""))
-                format_id = item.get("format_id") or "unknown"
                 if not isinstance(local_path, str) or not local_path:
                     raise InterfaceError("LOCAL_INPUT_PATH_REQUIRED", f"package.{group_name}s[{index}] has no local_path", EXIT_INVALID)
+                try:
+                    resolved = Path(local_path).expanduser().resolve(strict=True)
+                except OSError as exc:
+                    raise InterfaceError("LOCAL_INPUT_MISSING", f"Local input for {group_name} entry {index} is unavailable", EXIT_INVALID) from exc
+                if resolved.is_symlink() or not resolved.is_file():
+                    raise InterfaceError("LOCAL_INPUT_NOT_FILE", f"Local input for {group_name} entry {index} must be a regular non-symlink file", EXIT_BLOCKED)
+                resolved_rows.append((index, item, resolved))
+                all_paths.append(resolved)
+            resolved_groups.append((group_name, resolved_rows))
+        if not all_paths:
+            raise InterfaceError("INPUT_FILES_REQUIRED", "package.inputs must include the primary input file", EXIT_INVALID)
+        try:
+            common_root = Path(os.path.commonpath([str(item) for item in all_paths]))
+        except ValueError as exc:
+            raise InterfaceError("INPUT_PATHS_HAVE_NO_COMMON_ROOT", "Selected input files must share a local package root", EXIT_INVALID) from exc
+        if common_root.is_file():
+            common_root = common_root.parent
+        seen_remote = set()
+        for group_name, resolved_rows in resolved_groups:
+            for index, item, resolved in resolved_rows:
+                digest = item.get("sha256")
                 if not isinstance(digest, str) or not SHA_RE.fullmatch(digest.lower()):
                     raise InterfaceError("INVALID_FILE_DIGEST", f"package.{group_name}s[{index}].sha256 must be a lowercase SHA-256", EXIT_INVALID)
-                basename = safe_local_basename(item.get("name") or local_path)
-                remote_path = f"{'inputs' if group_name == 'input' else 'dependencies'}/{index:03d}-{digest[:12]}-{basename}"
+                role = item.get("role") or ("primary_input" if group_name == "input" and index == 0 else "dependency")
+                artifact_id = item.get("artifact_id") or item.get("reference") or ("sha256:" + digest)
+                format_id = item.get("format_id") or "unknown"
+                relative = resolved.relative_to(common_root).as_posix()
+                remote_path = validate_relpath("files/" + relative, f"package.{group_name}s[{index}].remote_path")
                 if remote_path in seen_remote:
                     raise InterfaceError("DUPLICATE_REMOTE_PATH", f"Duplicate generated remote input path: {remote_path}", EXIT_INVALID)
                 seen_remote.add(remote_path)
                 files.append({
                     "artifact_id": str(artifact_id), "format_id": str(format_id), "role": str(role),
-                    "local_path": local_path, "remote_path": remote_path, "sha256": digest.lower(),
-                    "size_bytes": item.get("size_bytes"),
-                    "package_group": group_name,
+                    "local_path": str(resolved), "remote_path": remote_path, "sha256": digest.lower(),
+                    "size_bytes": item.get("size_bytes"), "package_group": group_name,
+                    "package_relative_path": relative,
                 })
 
         requested = package.get("requested_outputs", [])
