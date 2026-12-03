@@ -1297,6 +1297,8 @@ def operation_capabilities() -> dict[str, Any]:
         "READY", operation="capabilities",
         capabilities={
             "supported_operations": ["capabilities", "preflight", "prepare", "validate_input", "submit", "status", "reconcile", "collect"],
+            "supported_calculation_software": ["cp2k"],
+            "workflow_scope": "CP2K calculation package lifecycle only; non-CP2K software remains available through the ordinary BeiLong Skill workflow but is not exposed by this callable version.",
             "authorization": {"required": True, "authorization_fields": ["authorization_ref", "package_sha256", "calculation_operation"],
                               "additional_gate": "interactive local confirmation of the exact package SHA-256", "noninteractive_submission": "DENIED"},
             "side_effect_policy": {"preflight": "read-only identity and workspace check",
