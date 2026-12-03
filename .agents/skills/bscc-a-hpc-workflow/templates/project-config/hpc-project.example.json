@@ -3,7 +3,7 @@
   "connection_alias": "bscc-a",
   "ssh": {
     "config_file": "%USERPROFILE%/.ssh/config_bscc_a",
-    "host": "ssh.cn-hongkong-1.paracloud.com",
+    "host": "ssh.cn-zhongwei-1.paracloud.com",
     "port": 22,
     "login_name": "sc50837@BSCC-A",
     "expected_linux_user": "sc50837",
