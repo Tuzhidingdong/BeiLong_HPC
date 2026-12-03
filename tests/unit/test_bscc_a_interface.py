@@ -379,6 +379,17 @@ The offending line contained confidential coordinates
             self.assertIn("--check -i '输入 deck 名称.inp'", remote_command)
             self.assertNotIn("sbatch", remote_command.lower())
 
+    def test_validation_workspace_cleanup_failure_fails_closed(self):
+        failed = type("Result", (), {"returncode": 1, "stdout": "", "stderr": "synthetic cleanup failure"})()
+        with mock.patch.object(api, "remote_command", return_value=failed) as remote:
+            with self.assertRaises(api.InterfaceError) as error:
+                api.cleanup_validation_workspace("synthetic-workspace", "synthetic-config", "ssh.exe")
+        self.assertEqual(error.exception.code, "VALIDATION_TEMP_CLEANUP_FAILED")
+        command = remote.call_args.args[2]
+        self.assertIn("realpath", command)
+        self.assertIn("rm -rf --", command)
+        self.assertIn("test ! -e", command)
+
     def test_validate_input_failure_is_blocked_and_reports_only_sanitized_summary(self):
         raw = "CP2K| ERROR in input file /private/project/input.inp\nSECRET_COORDINATES\n"
         summary = api.summarize_cp2k_check_output(raw, False, 1)
