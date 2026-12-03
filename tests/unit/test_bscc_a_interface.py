@@ -4,6 +4,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -113,6 +114,48 @@ class CallableInterfaceTests(unittest.TestCase):
             "selected_outputs": [{"remote_path": "outputs/result.xyz"}],
         }
 
+
+    def _prepared_internal_package(self, root: Path):
+        primary = root / "input.inp"
+        script = root / "prepared.slurm"
+        primary.write_text("&GLOBAL\n RUN_TYPE ENERGY\n&END GLOBAL\n", encoding="utf-8")
+        script.write_text("#!/usr/bin/env bash\n#SBATCH --job-name=wcl\n", encoding="utf-8")
+        primary_row = {
+            "local_path": str(primary), "remote_path": "files/input.inp",
+            "sha256": api.sha256_file(primary), "size_bytes": primary.stat().st_size,
+            "artifact_id": "artifact-input", "format_id": "cp2k_input", "role": "primary_input",
+        }
+        script_row = {
+            "local_path": str(script), "remote_path": "scripts/job.slurm",
+            "sha256": api.sha256_file(script), "size_bytes": script.stat().st_size,
+            "artifact_id": "backend-script", "format_id": "slurm_batch_script", "role": "batch_script",
+        }
+        rows = [primary_row, script_row]
+        return {
+            "project_root": str(root),
+            "package_id": "pkg-prepared",
+            "package_sha256": "a" * 64,
+            "backend_manifest_sha256": "b" * 64,
+            "backend_profile_sha256": "c" * 64,
+            "resource_profile_id": "cp2k-profile",
+            "resource_profile": self._sample_profile(),
+            "files": rows,
+            "_file_by_remote": {x["remote_path"]: x for x in rows},
+            "primary_input": "files/input.inp",
+            "batch_script": "scripts/job.slurm",
+            "calculation_operation": "cp2k.geo_opt",
+            "software": "cp2k",
+            "module": "cp2k/2025.2",
+            "workload_class": "",
+            "purpose": "production",
+            "application_check": {
+                "stdout": "logs/cp2k.out",
+                "success_marker": "PROGRAM ENDED AT",
+                "expected_outputs": ["outputs/result.xyz"],
+            },
+            "selected_outputs": [],
+        }
+
     def test_backend_renders_privacy_safe_slurm_script_from_local_profile(self):
         script = api.render_batch_script(self._sample_execution_package())
         self.assertIn("#SBATCH --job-name=wcl", script)
@@ -209,10 +252,10 @@ The offending line contained confidential coordinates
             fake_result = type("Result", (), {"returncode": 0, "stdout": stdout, "stderr": ""})()
             with (
                 mock.patch.object(api, "ssh_defaults", return_value=("ssh-config", "ssh.exe", "scp.exe")),
-                unittest.mock.patch.object(api, "create_validation_workspace") as create_workspace,
-                unittest.mock.patch.object(api, "upload_one") as upload,
-                unittest.mock.patch.object(api, "remote_command", return_value=fake_result) as remote,
-                unittest.mock.patch.object(api, "cleanup_validation_workspace") as cleanup,
+                mock.patch.object(api, "create_validation_workspace") as create_workspace,
+                mock.patch.object(api, "upload_one") as upload,
+                mock.patch.object(api, "remote_command", return_value=fake_result) as remote,
+                mock.patch.object(api, "cleanup_validation_workspace") as cleanup,
             ):
                 result = api.do_validate_input(request, package)
             self.assertEqual(result["state"], "VALIDATED")
@@ -237,6 +280,69 @@ The offending line contained confidential coordinates
         self.assertIn("CP2K --check", summary)
         self.assertNotIn("SECRET_COORDINATES", summary)
         self.assertNotIn("/private/project", summary)
+
+
+    def test_submit_timeout_is_unknown_and_cannot_be_retried_or_blindly_resubmitted(self):
+        with tempfile.TemporaryDirectory() as root:
+            package = self._prepared_internal_package(Path(root))
+            invocation = {
+                "invocation_id": "inv-submit",
+                "idempotency_ref": "idem-submit-unique",
+                "project_run_ref": "project-run",
+                "pipeline_run_ref": "workflow-run",
+                "pipeline_task_ref": "task-submit",
+                "stage_ref": "stage-submit",
+            }
+            key_hash = api.invocation_hash(invocation["idempotency_ref"])
+            ledger = api.ledger_dir(Path(root))
+            ledger.mkdir(parents=True, exist_ok=True)
+            intent_path = api.intent_path(Path(root), key_hash)
+            intent = api.make_intent(package, invocation, key_hash, api.make_job_dir(key_hash), "PREPARED")
+            api.RECORD.save(intent_path, intent)
+            request = {
+                "operation": "submit",
+                "invocation": invocation,
+                "execution_authorization": {
+                    "authorization_ref": "existing-user-authorization",
+                    "package_sha256": package["package_sha256"],
+                    "calculation_operation": package["calculation_operation"],
+                },
+            }
+            digest_by_remote = {x["remote_path"]: x["sha256"] for x in package["files"]}
+            remote_submit = mock.Mock(side_effect=api.InterfaceError("SSH_TIMEOUT", "transport timeout", api.EXIT_REMOTE))
+            tty = mock.Mock()
+            tty.isatty.return_value = True
+            with (
+                mock.patch.object(api, "ssh_defaults", return_value=("ssh-config", "ssh.exe", "scp.exe")),
+                mock.patch.object(api, "install_batch_script"),
+                mock.patch.object(api, "remote_sha", side_effect=lambda path, *_: digest_by_remote[Path(path).relative_to(api.make_job_dir(key_hash)).as_posix()]),
+                mock.patch.object(api, "remote_preflight", return_value={}),
+                mock.patch.object(api, "prompt_authorization"),
+                mock.patch.object(api, "remote_command", remote_submit),
+                mock.patch.object(api.sys, "stdin", tty),
+                mock.patch.object(api.sys, "stdout", tty),
+                mock.patch.object(api.sys, "stderr", tty),
+            ):
+                with self.assertRaises(api.InterfaceError) as first:
+                    api.do_submit(request, package)
+                self.assertEqual(first.exception.code, "SUBMISSION_UNKNOWN")
+                saved = api.RECORD.load(intent_path)
+                self.assertEqual(saved["status"], "SUBMISSION_UNKNOWN")
+                with self.assertRaises(api.InterfaceError) as retry:
+                    api.do_submit(request, package)
+                self.assertEqual(retry.exception.code, "SUBMISSION_UNKNOWN_REQUIRES_RECONCILE")
+                remote_submit.assert_called_once()
+                reconcile_request = {
+                    "operation": "reconcile",
+                    "invocation": invocation,
+                    "project_root": root,
+                    "prepared_reference": api.opaque_reference("beilong-prepared", key_hash),
+                }
+                with mock.patch.object(api, "ssh_defaults", return_value=("ssh-config", "ssh.exe", "scp.exe")), \
+                     mock.patch.object(api, "reconcile_remote", return_value=[]):
+                    reconciled = api.do_reconcile(reconcile_request)
+                self.assertEqual(reconciled["state"], "SUBMISSION_UNKNOWN")
+                remote_submit.assert_called_once()
 
     def test_authorization_must_bind_exact_digest_and_operation(self):
         package = {"package_sha256": "a"*64, "calculation_operation": "cp2k.geo_opt"}
