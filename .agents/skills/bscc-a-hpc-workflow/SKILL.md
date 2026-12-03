@@ -100,7 +100,7 @@ These are observations, not a permanent guarantee. Refresh the target partition'
 
 The installed Skill exposes a direct local Python entry point at `scripts/bscc_a_interface.py`. Pipeline invokes this executable directly; the production call path does not use OpenCode, Antigravity, a chat Agent or a second scheduler wrapper. The interface delegates to this Skill's BeiLong-specific policies and existing `bscc_a_job_record.py` record machinery.
 
-See the [callable-interface contract](../../../docs/callable-interface.md), [request schema](../../../schemas/pipeline-hpc-call-1.0.0.request.schema.json) and [response schema](../../../schemas/pipeline-hpc-call-1.0.0.response.schema.json).
+See the [callable-interface contract](https://github.com/Tuzhidingdong/BeiLong_HPC/blob/main/docs/callable-interface.md), [request schema](https://github.com/Tuzhidingdong/BeiLong_HPC/blob/main/schemas/pipeline-hpc-call-1.0.0.request.schema.json) and [response schema](https://github.com/Tuzhidingdong/BeiLong_HPC/blob/main/schemas/pipeline-hpc-call-1.0.0.response.schema.json).
 
 ### Invocation
 
@@ -138,7 +138,7 @@ Only these paths/settings are read locally by BeiLong. Do not pass SSH config, c
 - `status` uses the existing BeiLong job-record synchronization helper and application checks. `collect` retrieves only selected outputs and verifies SHA-256 without overwriting differing local files.
 - No operation changes the default SSH config, deletes existing remote data, cancels jobs or touches Pipeline Issue #225.
 
-The response and typed states are documented in [docs/callable-interface.md](../../../docs/callable-interface.md). Exit codes: `0` success; `2` invalid request; `3` policy/authorization block; `4` remote operation failure; `5` submission outcome unknown (reconcile only); `6` unexpected local/internal failure.
+The response and typed states are documented in [docs/callable-interface.md](https://github.com/Tuzhidingdong/BeiLong_HPC/blob/main/docs/callable-interface.md). Exit codes: `0` success; `2` invalid request; `3` policy/authorization block; `4` remote operation failure; `5` submission outcome unknown (reconcile only); `6` unexpected local/internal failure.
 
 ## Task routing
 
