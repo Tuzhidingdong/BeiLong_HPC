@@ -545,7 +545,20 @@ The offending line contained confidential coordinates
                     },
                 },
             }
-            api.verify_authorization(request, package)
+            # The child-process verifier must work headlessly: the persisted receipt,
+            # not an interactive TTY prompt, is the authorization evidence.
+            with mock.patch.object(api.sys, "stdin", None):
+                api.verify_authorization(request, package)
+
+            # Editing the persisted authorization record invalidates its self-digest.
+            original_authorization = authorization_path.read_text(encoding="utf-8")
+            tampered_authorization = json.loads(original_authorization)
+            tampered_authorization["actor"] = "different-local-actor"
+            authorization_path.write_text(json.dumps(tampered_authorization), encoding="utf-8")
+            with self.assertRaises(api.InterfaceError) as tampered:
+                api.verify_authorization(request, package)
+            self.assertEqual(tampered.exception.code, "AUTHORIZATION_RECORD_INVALID")
+            authorization_path.write_text(original_authorization, encoding="utf-8")
 
             # Changing the approved deck bytes after preparation must fail closed.
             deck.write_text("&GLOBAL\n RUN_TYPE ENERGY\n&END GLOBAL\n", encoding="utf-8")
@@ -646,6 +659,60 @@ The offending line contained confidential coordinates
         )
         self.assertEqual(payload["diagnostics"][0]["code"], "MULTIPLE_MATCHES")
         self.assertIn("message", payload["diagnostics"][0])
+
+    def test_collect_response_keeps_opaque_reference_and_returns_rehashed_local_path(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "downloaded-result.xyz"
+            output.write_bytes(b"synthetic result bytes\n")
+            digest = api.sha256_file(output)
+            payload = api.response("COMPLETED", outputs=[{
+                "artifact_id": "artifact-result", "sha256": digest, "format_id": "xyz",
+                "role": "optimized_structure", "uri": "beilong-output:opaque-reference",
+                "size_bytes": output.stat().st_size, "local_path": str(output),
+            }])
+            item = payload["outputs"][0]
+            self.assertEqual(item["uri"], "beilong-output:opaque-reference")
+            self.assertEqual(item["local_path"], str(output.resolve()))
+            self.assertEqual(item["sha256"], digest)
+
+    def test_collect_response_rejects_output_digest_mismatch_and_symlink(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "downloaded-result.xyz"
+            output.write_bytes(b"synthetic result bytes\n")
+            descriptor = {
+                "artifact_id": "artifact-result", "sha256": "0" * 64, "format_id": "xyz",
+                "role": "optimized_structure", "uri": "beilong-output:opaque-reference",
+                "size_bytes": output.stat().st_size, "local_path": str(output),
+            }
+            with self.assertRaises(api.InterfaceError) as mismatch:
+                api.response("COMPLETED", outputs=[descriptor])
+            self.assertEqual(mismatch.exception.code, "OUTPUT_LOCAL_DIGEST_MISMATCH")
+            descriptor["sha256"] = api.sha256_file(output)
+            with mock.patch.object(Path, "is_symlink", return_value=True):
+                with self.assertRaises(api.InterfaceError) as symlink:
+                    api.response("COMPLETED", outputs=[descriptor])
+            self.assertEqual(symlink.exception.code, "OUTPUT_LOCAL_PATH_INVALID")
+
+    def test_response_for_record_preserves_collected_local_path_after_restart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "downloaded-result.xyz"
+            output.write_bytes(b"persisted result bytes\n")
+            digest = api.sha256_file(output)
+            record = {
+                "status": "PASS", "job_id": "123",
+                "slurm": {"state": "COMPLETED", "exit_code": "0:0"},
+                "application": {"normal_termination": True},
+                "diagnostics": [],
+                "interface": {"idempotency_sha256": "a" * 64, "collected_outputs": [{
+                    "artifact_id": "artifact-result", "sha256": digest, "format_id": "xyz",
+                    "role": "optimized_structure", "uri": "beilong-output:opaque-reference",
+                    "size_bytes": output.stat().st_size, "local_relative_path": output.name,
+                    "local_path": str(output),
+                }]},
+            }
+            payload = api.response_for_record(record)
+            self.assertEqual(payload["outputs"][0]["local_path"], str(output.resolve()))
+            self.assertEqual(payload["outputs"][0]["uri"], "beilong-output:opaque-reference")
 
     def test_public_response_redacts_private_paths_and_backend_username(self):
         safe = api.response("FAILED", code="TEST", message="failed at /public1/home/sc50837/wcl/private/file")
