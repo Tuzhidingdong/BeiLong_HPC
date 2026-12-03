@@ -164,47 +164,51 @@
       }
     },
     "validation": {
-      "type": [
-        "object",
-        "null"
-      ],
-      "required": [
-        "cp2k_version",
-        "cp2k_version_evidence",
-        "cp2k_executable_path",
-        "cp2k_executable_sha256",
-        "cp2k_check_status",
-        "cp2k_check_output"
-      ],
-      "properties": {
-        "cp2k_version": {
-          "type": "string",
-          "minLength": 1
+      "anyOf": [
+        {
+          "type": "null"
         },
-        "cp2k_version_evidence": {
-          "type": "string",
-          "minLength": 1
-        },
-        "cp2k_executable_path": {
-          "type": "string",
-          "minLength": 1,
-          "description": "A logical module:// reference, not an absolute workstation or cluster path."
-        },
-        "cp2k_executable_sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "cp2k_check_status": {
-          "enum": [
-            "passed",
-            "failed"
-          ]
-        },
-        "cp2k_check_output": {
-          "type": "string"
+        {
+          "type": "object",
+          "required": [
+            "cp2k_version",
+            "cp2k_version_evidence",
+            "cp2k_executable_path",
+            "cp2k_executable_sha256",
+            "cp2k_check_status",
+            "cp2k_check_output"
+          ],
+          "properties": {
+            "cp2k_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "cp2k_version_evidence": {
+              "type": "string",
+              "minLength": 1
+            },
+            "cp2k_executable_path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A logical module:// reference, not an absolute workstation or cluster path."
+            },
+            "cp2k_executable_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "cp2k_check_status": {
+              "enum": [
+                "passed",
+                "failed"
+              ]
+            },
+            "cp2k_check_output": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
         }
-      },
-      "additionalProperties": false
+      ]
     },
     "capabilities": {
       "type": [
