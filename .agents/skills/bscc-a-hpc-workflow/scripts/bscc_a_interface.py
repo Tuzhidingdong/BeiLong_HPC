@@ -1429,27 +1429,38 @@ def create_validation_workspace(workspace: str, config: str, ssh_exe: str) -> No
 
 
 def cleanup_validation_workspace(workspace: str, config: str, ssh_exe: str) -> None:
-    """Delete only the exact temporary directory created by this validation call."""
+    """Remove and confirm removal of only this call's private validation directory."""
     targetq = shlex.quote(workspace)
     rootq = shlex.quote(REMOTE_ROOT + "/hpc/tmp")
     command = (
         "set -eu; "
-        f"root=$(realpath -e {rootq}) || exit 0; "
         f"target={targetq}; "
-        "if [ -L \"$target\" ] || [ ! -d \"$target\" ]; then exit 0; fi; "
-        "target_real=$(realpath -e \"$target\") || exit 0; "
-        "test \"$target_real\" = \"$target\" || exit 0; "
-        "case \"$target_real/\" in \"$root/\"*) rm -rf -- \"$target_real\";; *) exit 45;; esac"
+        "if [ -L \"$target\" ]; then echo 'validation workspace became a symlink' >&2; exit 45; fi; "
+        "if [ ! -e \"$target\" ]; then exit 0; fi; "
+        "test -d \"$target\" || exit 46; "
+        f"root=$(realpath -e {rootq}) || exit 47; "
+        "test \"$root\" = " + rootq + " || exit 48; "
+        "target_real=$(realpath -e \"$target\") || exit 49; "
+        "test \"$target_real\" = \"$target\" || exit 50; "
+        "case \"$target_real/\" in \"$root/\"*) rm -rf -- \"$target_real\";; *) exit 45;; esac; "
+        "test ! -e \"$target\" && test ! -L \"$target\""
     )
     try:
         result = remote_command(config, ssh_exe, command, timeout=25)
         if result.returncode != 0:
-            stderr("VALIDATION_TEMP_CLEANUP_FAILED: temporary validation workspace was not confirmed removed")
+            raise InterfaceError(
+                "VALIDATION_TEMP_CLEANUP_FAILED",
+                "Unable to confirm removal of the private CP2K validation workspace; validation is not accepted",
+                EXIT_REMOTE,
+            )
+    except InterfaceError:
+        raise
     except Exception as exc:
-        # Cleanup failure is reported on stderr and never turns a validated
-        # input into a calculation/submission failure. The path remains inside
-        # the dedicated temp namespace for a later local inspection.
-        stderr("VALIDATION_TEMP_CLEANUP_FAILED: " + redact_message(str(exc)))
+        raise InterfaceError(
+            "VALIDATION_TEMP_CLEANUP_FAILED",
+            "Unable to confirm removal of the private CP2K validation workspace; validation is not accepted",
+            EXIT_REMOTE,
+        ) from exc
 
 
 def parse_marked_output(raw: str, begin: str, end: str) -> str:
