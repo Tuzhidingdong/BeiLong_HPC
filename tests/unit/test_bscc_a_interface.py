@@ -479,6 +479,8 @@ The offending line contained confidential coordinates
                 "runtime_config_sha256": runtime_digest,
                 "backend": "beilong",
                 "resources": resources,
+                "structure_sha256": "d" * 64,
+                "structure_target_id": "target-cu13",
                 "cp2k_version": "2025.2",
                 "cp2k_executable": {
                     "path": case["linter"]["cp2k_executable_path"],
