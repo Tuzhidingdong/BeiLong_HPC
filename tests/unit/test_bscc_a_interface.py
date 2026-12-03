@@ -390,7 +390,7 @@ The offending line contained confidential coordinates
                 mock.patch.object(api, "install_batch_script"),
                 mock.patch.object(api, "remote_sha", side_effect=lambda path, *_: digest_by_remote[str(path).replace(api.make_job_dir(key_hash).rstrip("/") + "/", "", 1)]),
                 mock.patch.object(api, "remote_preflight", return_value={}),
-                mock.patch.object(api, "prompt_authorization"),
+                mock.patch.object(api, "verify_authorization"),
                 mock.patch.object(api, "remote_command", remote_submit),
                 mock.patch.object(api.sys, "stdin", tty),
                 mock.patch.object(api.sys, "stdout", tty),
@@ -426,25 +426,16 @@ The offending line contained confidential coordinates
             api.verify_authorization(request, package)
         self.assertEqual(error.exception.code, "AUTHORIZATION_PACKAGE_MISMATCH")
 
-    def test_authorization_requires_all_three_streams_to_be_tty(self):
+    def test_submit_fails_closed_without_existing_verifiable_authorization_receipt(self):
         package = {"package_sha256": "a" * 64, "calculation_operation": "cp2k.geo_opt"}
         request = {"execution_authorization": {
-            "authorization_ref": "approved-ref",
+            "authorization_ref": "unverified-reference",
             "package_sha256": "a" * 64,
             "calculation_operation": "cp2k.geo_opt",
         }}
-        stdin = mock.Mock()
-        stdin.isatty.return_value = True
-        stdout = mock.Mock()
-        stdout.isatty.return_value = False
-        stderr = mock.Mock()
-        stderr.isatty.return_value = True
-        with mock.patch.object(api.sys, "stdin", stdin), \
-             mock.patch.object(api.sys, "stdout", stdout), \
-             mock.patch.object(api.sys, "stderr", stderr):
-            with self.assertRaises(api.InterfaceError) as error:
-                api.verify_authorization(request, package)
-        self.assertEqual(error.exception.code, "INTERACTIVE_AUTHORIZATION_REQUIRED")
+        with self.assertRaises(api.InterfaceError) as error:
+            api.verify_authorization(request, package)
+        self.assertEqual(error.exception.code, "AUTHORIZATION_RECEIPT_UNVERIFIABLE")
 
     def test_request_file_path_with_spaces_and_unicode_is_supported(self):
         with tempfile.TemporaryDirectory() as root:
