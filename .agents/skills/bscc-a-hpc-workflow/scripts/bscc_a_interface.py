@@ -232,99 +232,136 @@ def load_callable_config(project_root: str | Path) -> dict[str, Any]:
         raise InterfaceError("BACKEND_CONFIG_INVALID", "resource_profiles must be an object in the local callable configuration", EXIT_BLOCKED)
     return data
 
-def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
-    """Translate Pipeline's shared 1.0 envelope to BeiLong-local fields.
+def installed_project_root() -> Path:
+    """Resolve the active workspace from the installed Skill directory."""
+    here = Path(__file__).resolve()
+    parents = here.parents
+    if len(parents) < 5 or parents[1].name != "bscc-a-hpc-workflow" or parents[2].name != "skills" or parents[3].name != ".agents":
+        raise InterfaceError("SKILL_INSTALL_LAYOUT_INVALID", "Callable CLI must run from the installed .agents/skills/bscc-a-hpc-workflow/scripts directory", EXIT_BLOCKED)
+    return parents[4]
 
-    backend_local and backend-specific artifact fields are local execution
-    extensions; they are never echoed to Pipeline.
+
+def safe_local_basename(raw: str) -> str:
+    name = re.split(r"[/\\\\]", str(raw or ""))[-1]
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._-")
+    return name[:100] or "input.dat"
+
+
+def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
+    """Translate the Pipeline callable request into BeiLong-local fields.
+
+    Pipeline supplies immutable package identity and local selected-file paths.
+    BeiLong alone resolves resource settings, remote paths, and the Slurm script.
     """
     operation = shared.get("operation")
-    if operation == "capabilities":
-        return {"operation": operation}
-    pipeline_ref = shared.get("pipeline_reference")
-    if not isinstance(pipeline_ref, dict):
-        raise InterfaceError("PIPELINE_REFERENCE_REQUIRED", "pipeline_reference object is required", EXIT_INVALID)
     invocation_id = shared.get("invocation_id")
     idempotency_key = shared.get("idempotency_key")
-    if not isinstance(invocation_id, str) or not invocation_id.strip():
-        raise InterfaceError("INVOCATION_ID_REQUIRED", "invocation_id is required", EXIT_INVALID)
-    if not isinstance(idempotency_key, str) or not idempotency_key.strip():
-        raise InterfaceError("IDEMPOTENCY_KEY_REQUIRED", "idempotency_key is required", EXIT_INVALID)
+    pipeline_ref = shared.get("pipeline_reference") or {}
+    if not isinstance(pipeline_ref, dict):
+        raise InterfaceError("PIPELINE_REFERENCE_REQUIRED", "pipeline_reference must be an object", EXIT_INVALID)
     invocation = {
-        "invocation_id": invocation_id.strip(),
-        "idempotency_ref": idempotency_key.strip(),
-        "project_run_ref": pipeline_ref.get("project_run_id"),
-        "pipeline_run_ref": pipeline_ref.get("workflow_run_id"),
-        "pipeline_task_ref": pipeline_ref.get("task_id"),
-        "stage_ref": pipeline_ref.get("stage_id"),
+        "invocation_id": invocation_id,
+        "idempotency_ref": idempotency_key,
+        "project_run_ref": pipeline_ref.get("project_run_id") or "not-provided",
+        "pipeline_run_ref": pipeline_ref.get("workflow_run_id") or pipeline_ref.get("project_run_id") or "not-provided",
+        "pipeline_task_ref": pipeline_ref.get("task_id") or "not-provided",
+        "stage_ref": pipeline_ref.get("stage_id") or "not-provided",
     }
-    local = shared.get("backend_local") or {}
-    if not isinstance(local, dict):
-        raise InterfaceError("INVALID_BACKEND_LOCAL", "backend_local must be an object", EXIT_INVALID)
-    project_root = local.get("project_root")
+    project_root = installed_project_root()
     internal: dict[str, Any] = {
         "operation": operation,
         "invocation": invocation,
-        "project_root": project_root,
+        "project_root": str(project_root),
         "connection": {"alias": DEFAULT_ALIAS},
         "backend_job_reference": shared.get("backend_job_reference"),
+        "prepared_reference": shared.get("prepared_reference"),
     }
-    if operation in {"preflight", "prepare", "submit"} or isinstance(shared.get("package"), dict):
-        package = shared.get("package")
-        if not isinstance(package, dict):
-            raise InterfaceError("PACKAGE_REQUIRED", "package object is required", EXIT_INVALID)
-        inputs = package.get("inputs")
-        if not isinstance(inputs, list):
-            raise InterfaceError("INPUTS_REQUIRED", "package.inputs must be an array", EXIT_INVALID)
-        primary = [x for x in inputs if isinstance(x, dict) and x.get("role") == "primary_input"]
-        scripts = [x for x in inputs if isinstance(x, dict) and x.get("role") == "batch_script"]
-        if len(primary) != 1 or len(scripts) != 1:
-            raise InterfaceError("PACKAGE_ROLES_INVALID", "package.inputs must contain exactly one primary_input and one batch_script", EXIT_INVALID)
-        files = []
-        for item in inputs:
-            if not isinstance(item, dict):
-                raise InterfaceError("INVALID_FILE_ENTRY", "Each package input must be an object", EXIT_INVALID)
-            files.append({
-                "artifact_id": item.get("artifact_id"), "format_id": item.get("format_id"),
-                "role": item.get("role"), "local_path": item.get("local_path"),
-                "remote_path": item.get("backend_remote_path"), "sha256": item.get("sha256"),
-                "size_bytes": item.get("size_bytes"),
-            })
-        requested = package.get("requested_outputs", [])
-        if not isinstance(requested, list):
-            raise InterfaceError("INVALID_REQUESTED_OUTPUTS", "package.requested_outputs must be an array", EXIT_INVALID)
-        selected = []
-        for item in requested:
-            if not isinstance(item, dict):
-                raise InterfaceError("INVALID_REQUESTED_OUTPUT", "Each requested output must be an object", EXIT_INVALID)
-            selected.append({
-                "artifact_id": item.get("artifact_id"), "format_id": item.get("format_id"),
-                "role": item.get("role"), "remote_path": item.get("backend_remote_path"),
-            })
-        options = package.get("backend_options") or {}
-        if not isinstance(options, dict):
-            raise InterfaceError("INVALID_BACKEND_OPTIONS", "package.backend_options must be an object", EXIT_INVALID)
+    if operation in {"preflight", "capabilities"}:
+        return internal
+    if operation in {"prepare", "submit", "validate_input", "status", "reconcile", "collect"} and isinstance(shared.get("package"), dict):
+        pass
+    elif operation in {"prepare", "submit", "validate_input"}:
+        raise InterfaceError("PACKAGE_REQUIRED", "This operation requires the immutable package object", EXIT_INVALID)
+
+    package = shared.get("package")
+    if isinstance(package, dict):
         profile_id = package.get("resource_profile")
         if not isinstance(profile_id, str) or not profile_id.strip():
             raise InterfaceError("RESOURCE_PROFILE_ID_REQUIRED", "package.resource_profile must be a backend-owned profile identifier", EXIT_INVALID)
-        if not isinstance(project_root, str) or not project_root.strip():
-            raise InterfaceError("PROJECT_ROOT_REQUIRED", "backend_local.project_root is required", EXIT_INVALID)
         local_config = load_callable_config(project_root)
         profiles = local_config["resource_profiles"]
         if profile_id not in profiles:
             raise InterfaceError("RESOURCE_PROFILE_NOT_CONFIGURED", f"Resource profile {profile_id!r} is not configured locally for BeiLong", EXIT_BLOCKED)
+        profile = profiles[profile_id]
+        if not isinstance(profile, dict):
+            raise InterfaceError("BACKEND_CONFIG_INVALID", f"Resource profile {profile_id!r} must be an object", EXIT_BLOCKED)
+
+        files = []
+        seen_remote = set()
+        input_groups = [("input", package.get("inputs", [])), ("dependency", package.get("dependencies", []))]
+        for group_name, rows in input_groups:
+            if not isinstance(rows, list):
+                raise InterfaceError("PACKAGE_FILE_LIST_INVALID", f"package.{group_name}s must be an array", EXIT_INVALID)
+            for index, item in enumerate(rows):
+                if not isinstance(item, dict):
+                    raise InterfaceError("PACKAGE_FILE_ENTRY_INVALID", f"package.{group_name}s[{index}] must be an object", EXIT_INVALID)
+                local_path = item.get("local_path")
+                digest = item.get("sha256")
+                role = item.get("role") or ("primary_input" if group_name == "input" and index == 0 else "dependency")
+                artifact_id = item.get("artifact_id") or item.get("reference") or ("sha256:" + str(digest or ""))
+                format_id = item.get("format_id") or "unknown"
+                if not isinstance(local_path, str) or not local_path:
+                    raise InterfaceError("LOCAL_INPUT_PATH_REQUIRED", f"package.{group_name}s[{index}] has no local_path", EXIT_INVALID)
+                if not isinstance(digest, str) or not SHA_RE.fullmatch(digest.lower()):
+                    raise InterfaceError("INVALID_FILE_DIGEST", f"package.{group_name}s[{index}].sha256 must be a lowercase SHA-256", EXIT_INVALID)
+                basename = safe_local_basename(item.get("name") or local_path)
+                remote_path = f"{'inputs' if group_name == 'input' else 'dependencies'}/{index:03d}-{digest[:12]}-{basename}"
+                if remote_path in seen_remote:
+                    raise InterfaceError("DUPLICATE_REMOTE_PATH", f"Duplicate generated remote input path: {remote_path}", EXIT_INVALID)
+                seen_remote.add(remote_path)
+                files.append({
+                    "artifact_id": str(artifact_id), "format_id": str(format_id), "role": str(role),
+                    "local_path": local_path, "remote_path": remote_path, "sha256": digest.lower(),
+                    "size_bytes": item.get("size_bytes"),
+                    "package_group": group_name,
+                })
+
+        requested = package.get("requested_outputs", [])
+        if not isinstance(requested, list) or any(not isinstance(x, str) or not x.strip() for x in requested):
+            raise InterfaceError("INVALID_REQUESTED_OUTPUTS", "package.requested_outputs must be an array of output identifiers", EXIT_INVALID)
+        output_profiles = profile.get("outputs") or {}
+        selected = []
+        for output_id in requested:
+            spec = output_profiles.get(output_id)
+            if not isinstance(spec, dict):
+                raise InterfaceError("OUTPUT_PROFILE_NOT_CONFIGURED", f"Requested output {output_id!r} is not defined in the local BeiLong resource profile", EXIT_BLOCKED)
+            selected.append({
+                "artifact_id": output_id,
+                "format_id": str(spec.get("format_id") or output_id),
+                "role": str(spec.get("role") or "result"),
+                "remote_path": validate_relpath(spec.get("path"), f"outputs.{output_id}.path"),
+            })
+
         internal["package"] = {
-            "package_id": package.get("package_id"), "claimed_package_sha256": package.get("package_sha256"),
-            "project_root": local.get("project_root"), "primary_input": primary[0].get("backend_remote_path"),
-            "batch_script": scripts[0].get("backend_remote_path"), "files": files,
+            "package_id": package.get("package_id") or "pkg-" + str(shared.get("package_sha256") or "")[:24],
+            "claimed_package_sha256": shared.get("package_sha256"),
+            "project_root": str(project_root),
+            "files": files,
             "calculation_operation": package.get("calculation_operation"),
-            "resource_profile": profiles[profile_id], "resource_profile_id": profile_id,
-            "software": options.get("software"), "module": options.get("module"),
-            "workload_class": options.get("workload_class", ""), "purpose": options.get("purpose", "production"),
-            "application_check": options.get("application_check"), "selected_outputs": selected,
+            "resource_profile": profile,
+            "resource_profile_id": profile_id,
+            "software": profile.get("software"),
+            "module": profile.get("module"),
+            "executable": profile.get("executable"),
+            "workload_class": profile.get("workload_class", ""),
+            "purpose": profile.get("purpose", "production"),
+            "application_check": profile.get("application_check"),
+            "selected_outputs": selected,
         }
-        internal["package"]["backend_profile_sha256"] = sha256_bytes(canonical_json(profiles[profile_id]))
+        internal["package"]["backend_profile_sha256"] = sha256_bytes(canonical_json(profile))
         internal["shared_package"] = package
+        internal["claimed_package_sha256"] = shared.get("package_sha256")
+
     auth = shared.get("authorization")
     if auth is not None:
         if not isinstance(auth, dict):
@@ -334,21 +371,26 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
             "package_sha256": auth.get("package_sha256"),
             "calculation_operation": auth.get("calculation_operation"),
         }
+    internal["package_sha256"] = shared.get("package_sha256")
     return internal
-
 
 def validate_invocation(request: dict[str, Any]) -> dict[str, str]:
     invocation = request.get("invocation")
     if not isinstance(invocation, dict):
         raise InterfaceError("INVOCATION_REQUIRED", "invocation reference is required", EXIT_INVALID)
     values = {}
-    for name in ("invocation_id", "idempotency_ref", "project_run_ref", "pipeline_run_ref", "pipeline_task_ref", "stage_ref"):
+    required = ("invocation_id", "idempotency_ref", "pipeline_task_ref")
+    for name in required:
         value = invocation.get(name)
         if not isinstance(value, str) or not value.strip() or not SAFE_ID_RE.fullmatch(value.strip()):
             raise InterfaceError("INVALID_INVOCATION_REFERENCE", f"Pipeline invocation reference {name} must be a non-empty stable identifier", EXIT_INVALID)
         values[name] = value.strip()
+    for name in ("project_run_ref", "pipeline_run_ref", "stage_ref"):
+        value = invocation.get(name) or "not-provided"
+        if not isinstance(value, str) or not SAFE_ID_RE.fullmatch(value):
+            raise InterfaceError("INVALID_INVOCATION_REFERENCE", f"Pipeline invocation reference {name} is invalid", EXIT_INVALID)
+        values[name] = value
     return values
-
 
 def validate_resources(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
@@ -383,196 +425,184 @@ def validate_resources(raw: Any) -> dict[str, Any]:
 
 
 def contract_package_digest(package: dict[str, Any]) -> str:
-    """Canonical digest shared with Pipeline for the immutable package envelope."""
+    """Match Pipeline's canonical immutable package identity exactly."""
     inputs = package.get("inputs")
-    outputs = package.get("requested_outputs", [])
-    if not isinstance(inputs, list) or not isinstance(outputs, list):
-        raise InterfaceError("PACKAGE_MANIFEST_INVALID", "package.inputs and requested_outputs must be arrays", EXIT_INVALID)
-    def projection(item: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
-        return {key: item.get(key) for key in keys}
-    digest_data = {
-        "contract_id": CONTRACT_ID,
-        "contract_version": CONTRACT_VERSION,
-        "backend_id": BACKEND_ID,
-        "package_id": package.get("package_id"),
-        "calculation_operation": package.get("calculation_operation"),
-        "resource_profile": package.get("resource_profile"),
-        "inputs": sorted([projection(x, ("artifact_id", "sha256", "format_id", "role", "backend_remote_path")) for x in inputs if isinstance(x, dict)], key=lambda row: str(row.get("artifact_id"))),
-        "requested_outputs": sorted([projection(x, ("artifact_id", "format_id", "role", "backend_remote_path")) for x in outputs if isinstance(x, dict)], key=lambda row: str(row.get("artifact_id"))),
+    dependencies = package.get("dependencies", [])
+    requested = package.get("requested_outputs", [])
+    if not isinstance(inputs, list) or not inputs or not isinstance(dependencies, list) or not isinstance(requested, list):
+        raise InterfaceError("PACKAGE_MANIFEST_INVALID", "package.inputs must be non-empty; dependencies and requested_outputs must be arrays", EXIT_INVALID)
+    def project(rows: list[Any], keys: tuple[str, ...], label: str) -> list[dict[str, Any]]:
+        result = []
+        for item in rows:
+            if not isinstance(item, dict):
+                raise InterfaceError("PACKAGE_MANIFEST_INVALID", f"{label} entries must be objects", EXIT_INVALID)
+            result.append({key: item.get(key) for key in keys})
+        return result
+    identity = {
+        "calculation_operation": str(package.get("calculation_operation") or ""),
+        "resource_profile": str(package.get("resource_profile") or ""),
+        "requested_outputs": sorted(str(x) for x in requested),
+        "inputs": project(inputs, ("artifact_id", "sha256", "format_id", "role"), "inputs"),
+        "dependencies": project(dependencies, ("reference", "sha256", "format_id", "role", "name"), "dependencies"),
     }
-    return sha256_bytes(canonical_json(digest_data))
+    return sha256_bytes(canonical_json(identity))
 
 def validate_package(request: dict[str, Any]) -> dict[str, Any]:
     package = request.get("package")
     if not isinstance(package, dict):
         raise InterfaceError("PACKAGE_REQUIRED", "package object is required", EXIT_INVALID)
-    project_raw = package.get("project_root")
-    if not isinstance(project_raw, str) or not project_raw.strip():
-        raise InterfaceError("PROJECT_ROOT_REQUIRED", "package.project_root is required", EXIT_INVALID)
-    project_root = Path(project_raw).expanduser().resolve(strict=True)
-    if not project_root.is_dir():
-        raise InterfaceError("PROJECT_ROOT_INVALID", "package.project_root must be an existing directory", EXIT_INVALID)
+    shared_package = request.get("shared_package")
+    if not isinstance(shared_package, dict):
+        raise InterfaceError("PACKAGE_REQUIRED", "shared package manifest is missing", EXIT_INVALID)
+    claimed = request.get("claimed_package_sha256") or package.get("claimed_package_sha256")
+    if not isinstance(claimed, str) or not SHA_RE.fullmatch(claimed.lower()):
+        raise InterfaceError("PACKAGE_DIGEST_REQUIRED", "top-level package_sha256 must be a 64-character SHA-256", EXIT_INVALID)
+    computed = contract_package_digest(shared_package)
+    if claimed.lower() != computed:
+        raise InterfaceError("PACKAGE_DIGEST_MISMATCH", "package_sha256 differs from Pipeline's canonical immutable package identity", EXIT_BLOCKED,
+                             {"computed_package_sha256": computed})
 
-    files = package.get("files")
-    if not isinstance(files, list) or not files:
-        raise InterfaceError("INPUT_FILES_REQUIRED", "package.files must contain the explicitly selected input/dependency/script files", EXIT_INVALID)
+    project_root = Path(package["project_root"]).expanduser().resolve(strict=True)
+    if not project_root.is_dir():
+        raise InterfaceError("PROJECT_ROOT_INVALID", "Installed Skill project root is not an existing directory", EXIT_BLOCKED)
+    raw_files = package.get("files")
+    if not isinstance(raw_files, list) or not raw_files:
+        raise InterfaceError("INPUT_FILES_REQUIRED", "The immutable package has no explicitly selected local input/dependency files", EXIT_INVALID)
     manifest = []
     by_remote = {}
     by_local = {}
-    for index, item in enumerate(files):
+    for index, item in enumerate(raw_files):
         if not isinstance(item, dict):
-            raise InterfaceError("INVALID_FILE_ENTRY", f"package.files[{index}] must be an object", EXIT_INVALID)
+            raise InterfaceError("INVALID_FILE_ENTRY", f"package file {index} must be an object", EXIT_INVALID)
         local_raw = item.get("local_path")
-        remote_rel = validate_relpath(item.get("remote_path"), f"package.files[{index}].remote_path")
         expected = item.get("sha256")
+        remote_rel = validate_relpath(item.get("remote_path"), f"package.files[{index}].remote_path")
         if not isinstance(local_raw, str) or not local_raw:
-            raise InterfaceError("INVALID_FILE_ENTRY", f"package.files[{index}].local_path is required", EXIT_INVALID)
+            raise InterfaceError("INVALID_FILE_ENTRY", f"package file {index} is missing local_path", EXIT_INVALID)
         if not isinstance(expected, str) or not SHA_RE.fullmatch(expected.lower()):
-            raise InterfaceError("INVALID_FILE_DIGEST", f"package.files[{index}].sha256 must be a 64-character SHA-256 hex digest", EXIT_INVALID)
+            raise InterfaceError("INVALID_FILE_DIGEST", f"package file {index} requires a valid SHA-256", EXIT_INVALID)
         local = Path(local_raw).expanduser()
-        if not local.is_absolute():
-            local = project_root / local
+        if local.is_symlink():
+            raise InterfaceError("LOCAL_INPUT_SYMLINK", f"Selected input for role {item.get('role')} must not be a symlink", EXIT_BLOCKED)
         try:
             resolved = local.resolve(strict=True)
         except OSError as exc:
-            raise InterfaceError("LOCAL_INPUT_MISSING", f"Selected file does not exist: {local_raw}", EXIT_INVALID) from exc
+            raise InterfaceError("LOCAL_INPUT_MISSING", f"Selected input for role {item.get('role')} is unavailable", EXIT_INVALID) from exc
         if not resolved.is_file():
-            raise InterfaceError("LOCAL_INPUT_NOT_FILE", f"Selected input is not a regular file: {local_raw}", EXIT_INVALID)
+            raise InterfaceError("LOCAL_INPUT_NOT_FILE", f"Selected input for role {item.get('role')} is not a regular file", EXIT_INVALID)
         digest = sha256_file(resolved)
         if digest != expected.lower():
-            raise InterfaceError("INPUT_DIGEST_MISMATCH", f"SHA-256 mismatch for selected input {local_raw}", EXIT_BLOCKED,
+            raise InterfaceError("INPUT_DIGEST_MISMATCH", f"SHA-256 mismatch for selected input artifact {item.get('artifact_id')}", EXIT_BLOCKED,
                                  {"expected": expected.lower(), "actual": digest})
-        if remote_rel in by_remote:
-            raise InterfaceError("DUPLICATE_REMOTE_PATH", f"Duplicate remote_path: {remote_rel}", EXIT_INVALID)
-        if str(resolved) in by_local:
-            raise InterfaceError("DUPLICATE_LOCAL_INPUT", f"The same local file is listed more than once: {local_raw}", EXIT_INVALID)
+        if remote_rel in by_remote or str(resolved) in by_local:
+            raise InterfaceError("DUPLICATE_PACKAGE_INPUT", "Immutable package contains duplicate local or remote file entries", EXIT_INVALID)
         artifact_id = item.get("artifact_id")
         format_id = item.get("format_id")
         role = item.get("role")
         if not all(isinstance(x, str) and x.strip() for x in (artifact_id, format_id, role)):
-            raise InterfaceError("INPUT_METADATA_REQUIRED", f"package.files[{index}] requires artifact_id, format_id and role", EXIT_INVALID)
-        actual_size = resolved.stat().st_size
-        if item.get("size_bytes") is not None and int(item["size_bytes"]) != actual_size:
-            raise InterfaceError("INPUT_SIZE_MISMATCH", f"Byte size does not match the immutable input reference for artifact {artifact_id}", EXIT_BLOCKED)
-        row = {"local_path": str(resolved), "remote_path": remote_rel, "sha256": digest, "size_bytes": actual_size,
-               "artifact_id": artifact_id.strip(), "format_id": format_id.strip(), "role": role.strip()}
+            raise InterfaceError("INPUT_METADATA_REQUIRED", f"Package file {index} requires artifact ID, format ID and role", EXIT_INVALID)
+        size = resolved.stat().st_size
+        if item.get("size_bytes") is not None and int(item["size_bytes"]) != size:
+            raise InterfaceError("INPUT_SIZE_MISMATCH", f"Byte size mismatch for artifact {artifact_id}", EXIT_BLOCKED)
+        row = {
+            "local_path": str(resolved), "remote_path": remote_rel, "sha256": digest,
+            "size_bytes": size, "artifact_id": artifact_id.strip(),
+            "format_id": format_id.strip(), "role": role.strip(),
+        }
         manifest.append(row)
         by_remote[remote_rel] = row
         by_local[str(resolved)] = row
 
-    primary = package.get("primary_input")
-    if not isinstance(primary, str) or primary not in by_remote:
-        raise InterfaceError("PRIMARY_INPUT_NOT_LISTED", "package.primary_input must name a remote_path listed in package.inputs", EXIT_INVALID)
-    script_rel = validate_relpath(package.get("batch_script"), "package.batch_script")
-    if script_rel not in by_remote:
-        raise InterfaceError("BATCH_SCRIPT_NOT_LISTED", "package.batch_script must name a remote_path listed in package.files", EXIT_INVALID)
-    script_row = by_remote[script_rel]
-    try:
-        script_text = Path(script_row["local_path"]).read_text(encoding="utf-8")
-    except (UnicodeError, OSError) as exc:
-        raise InterfaceError("BATCH_SCRIPT_ENCODING", "Batch script must be readable UTF-8 text", EXIT_INVALID) from exc
-    if script_text.startswith("\ufeff") or "\r" in script_text:
-        raise InterfaceError("BATCH_SCRIPT_LINE_ENDINGS", "Batch script must be UTF-8 without BOM and LF-only; normalize a staging copy before calling this interface", EXIT_INVALID)
+    primary_rows = [x for x in manifest if x["role"] in {"primary_input", "cp2k_input"}]
+    if not primary_rows:
+        input_candidates = [x for x in manifest if x["remote_path"].startswith("inputs/")]
+        deck_candidates = [x for x in input_candidates if Path(x["local_path"]).suffix.lower() in {".inp", ".cp2k"}]
+        if len(deck_candidates) == 1:
+            primary_rows = deck_candidates
+            deck_candidates[0]["role"] = "primary_input"
+    if len(primary_rows) != 1:
+        raise InterfaceError("PRIMARY_INPUT_AMBIGUOUS", "Exactly one primary CP2K input must be identified by role or unique .inp file", EXIT_INVALID)
+    primary = primary_rows[0]
+
     resources = validate_resources(package.get("resource_profile"))
+    for field in ("software", "module", "executable", "launch_command_template"):
+        value = resources.get(field)
+        if not isinstance(value, str) or not value.strip() or any(c in value for c in "\r\n\x00"):
+            raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", f"Local resource profile must define a safe single-line {field}", EXIT_BLOCKED)
+        resources[field] = value.strip()
+    if resources["software"].lower() != "cp2k" and not str(package.get("calculation_operation", "")).startswith("cp2k."):
+        raise InterfaceError("SOFTWARE_PROFILE_MISMATCH", "This callable version currently supports the CP2K workflow only", EXIT_BLOCKED)
+    if not isinstance(package.get("calculation_operation"), str) or not package["calculation_operation"].strip():
+        raise InterfaceError("CALCULATION_OPERATION_REQUIRED", "package.calculation_operation is required", EXIT_INVALID)
+    if package.get("purpose", "production") not in {"smoke", "production", "benchmark"}:
+        raise InterfaceError("INVALID_PURPOSE", "purpose must be smoke, production or benchmark", EXIT_INVALID)
+
+    app = package.get("application_check")
+    if not isinstance(app, dict):
+        raise InterfaceError("APPLICATION_CHECK_NOT_CONFIGURED", "The local resource profile must define application_check", EXIT_BLOCKED)
+    stdout_rel = validate_relpath(app.get("stdout"), "application_check.stdout")
+    marker = app.get("success_marker")
+    if not isinstance(marker, str) or not marker.strip() or any(c in marker for c in "\r\n\x00"):
+        raise InterfaceError("SUCCESS_MARKER_REQUIRED", "The local resource profile must define application_check.success_marker", EXIT_BLOCKED)
+    expected_outputs = app.get("expected_outputs", [])
+    if not isinstance(expected_outputs, list):
+        raise InterfaceError("INVALID_EXPECTED_OUTPUTS", "application_check.expected_outputs must be an array", EXIT_INVALID)
+    app_check = {
+        "stdout": stdout_rel, "success_marker": marker.strip(),
+        "expected_outputs": [validate_relpath(x, "application_check.expected_outputs[]") for x in expected_outputs],
+    }
+
+    selected = package.get("selected_outputs", [])
+    if not isinstance(selected, list):
+        raise InterfaceError("INVALID_SELECTED_OUTPUTS", "selected outputs must be an array", EXIT_INVALID)
+    seen_ids, seen_paths, selected_norm = set(), set(), []
+    for item in selected:
+        if not isinstance(item, dict):
+            raise InterfaceError("INVALID_SELECTED_OUTPUT", "Selected output entries must be objects", EXIT_INVALID)
+        artifact_id, format_id, role = item.get("artifact_id"), item.get("format_id"), item.get("role")
+        remote = validate_relpath(item.get("remote_path"), "selected_outputs.remote_path")
+        if not all(isinstance(x, str) and x.strip() for x in (artifact_id, format_id, role)):
+            raise InterfaceError("OUTPUT_METADATA_REQUIRED", "Selected outputs require artifact_id, format_id and role", EXIT_INVALID)
+        if artifact_id in seen_ids or remote in seen_paths:
+            raise InterfaceError("DUPLICATE_SELECTED_OUTPUT", "Selected output IDs and paths must be unique", EXIT_INVALID)
+        seen_ids.add(artifact_id); seen_paths.add(remote)
+        selected_norm.append({"artifact_id": artifact_id, "format_id": format_id, "role": role, "remote_path": remote})
+
     package_id = package.get("package_id")
     if not isinstance(package_id, str) or not package_id.strip() or not SAFE_ID_RE.fullmatch(package_id.strip()):
         raise InterfaceError("PACKAGE_ID_REQUIRED", "package.package_id must be a stable opaque identifier", EXIT_INVALID)
-    calculation = package.get("calculation_operation")
-    software = package.get("software")
-    module = package.get("module")
-    workload = package.get("workload_class", "")
-    purpose = package.get("purpose", "production")
-    for name, value in (("calculation_operation", calculation), ("software", software), ("module", module)):
-        if not isinstance(value, str) or not value.strip() or any(c in value for c in "\r\n\x00"):
-            raise InterfaceError("PACKAGE_FIELD_REQUIRED", f"package.{name} must be a non-empty single-line string", EXIT_INVALID)
-    if workload and (not isinstance(workload, str) or any(c in workload for c in "\r\n\x00")):
-        raise InterfaceError("INVALID_WORKLOAD_CLASS", "package.workload_class must be a single-line string", EXIT_INVALID)
-    if purpose not in {"smoke", "production", "benchmark"}:
-        raise InterfaceError("INVALID_PURPOSE", "package.purpose must be smoke, production, or benchmark", EXIT_INVALID)
-    resources["module"] = module.strip()
-    validate_batch_script(script_text, resources)
-
-    app_check = package.get("application_check") or {}
-    if not isinstance(app_check, dict):
-        raise InterfaceError("INVALID_APPLICATION_CHECK", "package.application_check must be an object", EXIT_INVALID)
-    stdout_rel = validate_relpath(app_check.get("stdout", "application.out"), "package.application_check.stdout")
-    marker = app_check.get("success_marker")
-    if not isinstance(marker, str) or not marker or any(c in marker for c in "\r\n\x00"):
-        raise InterfaceError("SUCCESS_MARKER_REQUIRED", "package.application_check.success_marker is required", EXIT_INVALID)
-    expected_outputs = app_check.get("expected_outputs", [])
-    if not isinstance(expected_outputs, list):
-        raise InterfaceError("INVALID_EXPECTED_OUTPUTS", "expected_outputs must be a list of remote relative paths", EXIT_INVALID)
-    outputs = [validate_relpath(x, "package.application_check.expected_outputs[]") for x in expected_outputs]
-    selected = package.get("selected_outputs", [])
-    if not isinstance(selected, list):
-        raise InterfaceError("INVALID_SELECTED_OUTPUTS", "package.requested_outputs must be a list", EXIT_INVALID)
-    selected_normalized = []
-    seen_output_ids = set()
-    seen_output_paths = set()
-    for index, item in enumerate(selected):
-        if not isinstance(item, dict):
-            raise InterfaceError("INVALID_SELECTED_OUTPUT", f"requested_outputs[{index}] must be an object", EXIT_INVALID)
-        artifact_id, format_id, role = item.get("artifact_id"), item.get("format_id"), item.get("role")
-        if not all(isinstance(x, str) and x.strip() for x in (artifact_id, format_id, role)):
-            raise InterfaceError("OUTPUT_METADATA_REQUIRED", f"requested_outputs[{index}] requires artifact_id, format_id and role", EXIT_INVALID)
-        remote_path = validate_relpath(item.get("remote_path"), f"requested_outputs[{index}].backend_remote_path")
-        if artifact_id in seen_output_ids or remote_path in seen_output_paths:
-            raise InterfaceError("DUPLICATE_SELECTED_OUTPUT", "requested_outputs artifact IDs and paths must be unique", EXIT_INVALID)
-        seen_output_ids.add(artifact_id); seen_output_paths.add(remote_path)
-        selected_normalized.append({"artifact_id": artifact_id, "format_id": format_id, "role": role, "remote_path": remote_path})
-    selected = selected_normalized
-    roles = [x["role"] for x in manifest]
-    artifact_ids = [x["artifact_id"] for x in manifest]
-    if roles.count("primary_input") != 1 or roles.count("batch_script") != 1:
-        raise InterfaceError("PACKAGE_ROLES_INVALID", "Exactly one primary_input and one batch_script are required", EXIT_INVALID)
-    if len(set(artifact_ids)) != len(artifact_ids):
-        raise InterfaceError("DUPLICATE_ARTIFACT_ID", "Input artifact_id values must be unique", EXIT_INVALID)
 
     normalized = {
         "package_id": package_id.strip(),
-        "claimed_package_sha256": package.get("claimed_package_sha256"),
-        "resource_profile_id": package.get("resource_profile_id") or "backend-local-inline",
+        "claimed_package_sha256": claimed.lower(),
+        "package_sha256": computed,
+        "resource_profile_id": package.get("resource_profile_id"),
         "backend_profile_sha256": package.get("backend_profile_sha256"),
         "project_root": str(project_root),
-        "primary_input": primary,
-        "batch_script": script_rel,
+        "primary_input": primary["remote_path"],
+        "batch_script": None,
         "files": manifest,
-        "calculation_operation": calculation.strip(),
-        "software": software.strip(),
-        "module": module.strip(),
-        "workload_class": workload.strip() if workload else "",
-        "purpose": purpose,
+        "calculation_operation": package["calculation_operation"].strip(),
+        "software": resources["software"],
+        "module": resources["module"],
+        "executable": resources["executable"],
+        "workload_class": str(resources.get("workload_class") or ""),
+        "purpose": package.get("purpose", resources.get("purpose", "production")),
         "resource_profile": resources,
-        "application_check": {"stdout": stdout_rel, "success_marker": marker, "expected_outputs": outputs},
-        "selected_outputs": selected,
+        "application_check": app_check,
+        "selected_outputs": selected_norm,
+        "_file_by_remote": by_remote,
     }
-    digest_data = {
-        "contract_id": CONTRACT_ID,
-        "package_id": normalized["package_id"],
-        "calculation_operation": normalized["calculation_operation"],
-        "resource_profile": resources,
-        "inputs": sorted([{k: x[k] for k in ("artifact_id", "sha256", "format_id", "role", "remote_path", "size_bytes")} for x in manifest], key=lambda row: row["artifact_id"]),
-        "requested_outputs": sorted(selected, key=lambda row: row["artifact_id"]),
-        "resource_profile_id": normalized["resource_profile_id"],
-        "backend_profile_sha256": normalized["backend_profile_sha256"],
-        "backend_options": {
-            "software": normalized["software"], "module": normalized["module"],
-            "workload_class": normalized["workload_class"], "purpose": purpose,
-            "application_check": normalized["application_check"],
-        },
+    backend_manifest = {
+        "package_sha256": computed,
+        "profile_id": package.get("resource_profile_id"),
+        "profile_sha256": package.get("backend_profile_sha256"),
+        "files": [{k: x[k] for k in ("artifact_id", "format_id", "role", "remote_path", "sha256", "size_bytes")} for x in manifest],
+        "application_check": app_check,
+        "selected_outputs": selected_norm,
     }
-    normalized["backend_manifest_sha256"] = sha256_bytes(canonical_json(digest_data))
-    claimed = normalized.get("claimed_package_sha256")
-    if not isinstance(claimed, str) or not SHA_RE.fullmatch(claimed.lower()):
-        raise InterfaceError("PACKAGE_DIGEST_REQUIRED", "package.package_sha256 must be the immutable Pipeline package digest", EXIT_INVALID)
-    computed_contract_digest = contract_package_digest(request.get("shared_package", {}))
-    if claimed.lower() != computed_contract_digest:
-        raise InterfaceError("PACKAGE_DIGEST_MISMATCH", "package.package_sha256 does not match the canonical pipeline-hpc-call/1.0.0 package manifest", EXIT_BLOCKED,
-                             {"computed_package_sha256": computed_contract_digest})
-    normalized["package_sha256"] = computed_contract_digest
-    normalized["_file_by_remote"] = by_remote
+    normalized["backend_manifest_sha256"] = sha256_bytes(canonical_json(backend_manifest))
     return normalized
-
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
