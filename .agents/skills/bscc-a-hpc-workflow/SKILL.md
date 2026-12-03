@@ -100,7 +100,7 @@ These are observations, not a permanent guarantee. Refresh the target partition'
 
 The installed Skill now has a direct local Python entry point at \`scripts/bscc_a_interface.py\`. Pipeline calls that executable directly; do not route the production path through OpenCode, Antigravity, a chat Agent, or a second scheduler wrapper. The interface delegates to this Skill's existing policies and \`bscc_a_job_record.py\` ledger.
 
-See [the versioned callable-interface contract](../../../../docs/callable-interface.md), [request schema](../../../../schemas/pipeline-hpc-call-1.0.0.request.schema.json), and [response schema](../../../../schemas/pipeline-hpc-call-1.0.0.response.schema.json).
+See [the versioned callable-interface contract](../../../docs/callable-interface.md), [request schema](../../../schemas/pipeline-hpc-call-1.0.0.request.schema.json), and [response schema](../../../../schemas/pipeline-hpc-call-1.0.0.response.schema.json).
 
 ### Invocation
 
