@@ -94,10 +94,39 @@ def _redact_value(value: Any) -> Any:
     return value
 
 
+def normalize_diagnostics(raw: Any) -> list[dict[str, Any]]:
+    """Return schema-valid, path-scrubbed diagnostic objects."""
+    if raw is None:
+        return []
+    items = raw if isinstance(raw, list) else [raw]
+    normalized: list[dict[str, Any]] = []
+    for item in items:
+        if isinstance(item, dict):
+            safe = _redact_value(item)
+            if not isinstance(safe, dict):
+                safe = {}
+            diag_code = str(safe.get("code") or "BACKEND_DETAIL")
+            diag_message = safe.get("message")
+            if not isinstance(diag_message, str) or not diag_message:
+                detail = {k: v for k, v in safe.items() if k not in {"code", "message"}}
+                diag_message = (
+                    redact_message(json.dumps(detail, ensure_ascii=False, sort_keys=True))
+                    if detail else "Additional backend diagnostic details."
+                )
+            normalized.append({"code": diag_code, "message": redact_message(diag_message), **{
+                k: v for k, v in safe.items() if k not in {"code", "message"}
+            }})
+        elif isinstance(item, str) and item.strip():
+            normalized.append({"code": "BACKEND_DETAIL", "message": redact_message(item)})
+        elif item is not None:
+            normalized.append({"code": "BACKEND_DETAIL", "message": redact_message(str(item))})
+    return normalized
+
+
 def response(state: str, *, code: str = "OK", message: str = "", **fields: Any) -> dict[str, Any]:
-    diagnostics = _redact_value(fields.pop("diagnostics", []) or [])
+    diagnostics = normalize_diagnostics(fields.pop("diagnostics", []))
     if code != "OK":
-        diagnostics = list(diagnostics) + [{"code": code, "message": redact_message(message)}]
+        diagnostics.append({"code": code, "message": redact_message(message)})
     out = {
         "contract_id": CONTRACT_ID,
         "contract_version": CONTRACT_VERSION,
@@ -1625,8 +1654,11 @@ def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any
             raise InterfaceError("SUBMISSION_UNKNOWN_REQUIRES_RECONCILE", "This invocation may already have been submitted; reconcile it instead of submitting again", EXIT_UNKNOWN)
         if intent.get("status") != "PREPARED":
             raise InterfaceError("PACKAGE_NOT_PREPARED", f"Cannot submit from local state {intent.get('status')}", EXIT_BLOCKED)
+        # Verify the existing Skill's digest-bound authorization receipt before
+        # any SSH query, local script mutation, or other submit-side operation.
+        verify_authorization(request, package)
         install_batch_script(package, key_hash)
-        # Verify every staged file again immediately before authorization/submission.
+        # Verify every staged file again immediately before submission.
         # A changed remote package cannot inherit an earlier approval.
         for item in package["files"]:
             remote = safe_remote_join(intent["remote"]["directory"], item["remote_path"])
@@ -1637,9 +1669,8 @@ def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any
         # Refresh the selected partition's live state/time limit before the
         # existing Skill authorization receipt is checked.
         remote_preflight(package, config, ssh_exe)
-        verify_authorization(request, package)
-        # A successful machine-verifiable authorization receipt is required
-        # before the final digest/policy check and submission boundary.
+        # The verified receipt is already bound to this immutable package.
+        # Recheck bytes and live policy immediately before the submission boundary.
         for item in package["files"]:
             remote = safe_remote_join(intent["remote"]["directory"], item["remote_path"])
             staged_digest = remote_sha(remote, config, ssh_exe, intent["remote"]["directory"])
