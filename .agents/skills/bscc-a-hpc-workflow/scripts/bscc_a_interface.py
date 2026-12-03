@@ -754,7 +754,10 @@ def render_batch_script(package: dict[str, Any]) -> str:
         "cpus_per_task": str(resources["cpus_per_task"]),
     }
     command_line = re.sub(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda match: values[match.group(1)], template.strip())
-    if re.search(r"\{[^{}]*\}", command_line) or any(c in command_line for c in "\r\n\x00"):
+    # All placeholders were enumerated/validated before interpolation. Do not
+    # scan the rendered shell command with a generic brace regex: legitimate
+    # shell parameters such as ${SLURM_SUBMIT_DIR:?} also use braces.
+    if any(c in command_line for c in "\r\n\x00"):
         raise InterfaceError("LAUNCH_TEMPLATE_RENDER_FAILED", "Local launch template could not be safely rendered", EXIT_BLOCKED)
 
     directives = [
