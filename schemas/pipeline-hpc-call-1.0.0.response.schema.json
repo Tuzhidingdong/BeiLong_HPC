@@ -155,6 +155,11 @@
           "uri": {
             "type": "string"
           },
+          "local_path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Same-workstation path for a collected regular non-symlink output; caller must independently recompute sha256 and must not log or publish this private local locator."
+          },
           "local_relative_path": {
             "type": ["string", "null"],
             "description": "Safe basename relative to the primary local input directory; never an absolute workstation path."
