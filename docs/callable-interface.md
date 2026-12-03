@@ -55,6 +55,43 @@ A nonzero exit is still accompanied by one structured JSON response, except when
 
 The `validate_input` implementation does not create a durable job record or a Slurm script. Its temporary directory is unique, mode 700 and constrained below the BeiLong `wcl/hpc/tmp` namespace. Cleanup targets only that exact directory. CP2K `--check` is an input syntax check; it is not a calculation or evidence of scientific convergence. See the [CP2K command-line documentation](https://doxygen.cp2k.org/df/d94/cp2k_8F_source.html).
 
+
+### Parent-process example
+
+A local parent process uses an argv list and parses the one JSON object. It never shells through a command string:
+
+```python
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+cli = Path(r"<active-project>\\.agents\\skills\\bscc-a-hpc-workflow\\scripts\\bscc_a_interface.py")
+
+def call(operation: str, request_file: Path | None = None) -> dict:
+    argv = [sys.executable, str(cli), operation]
+    if request_file is not None:
+        argv.extend(["--request", str(request_file)])
+    completed = subprocess.run(
+        argv, shell=False, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=180, check=False,
+    )
+    receipt = json.loads(completed.stdout)
+    # Inspect receipt["state"] and receipt["diagnostics"] before proceeding.
+    return receipt
+
+caps = call("capabilities")
+print(caps["state"], caps["capabilities"]["supported_operations"])
+# prepare_request.json / status_request.json are private local request files.
+prepared = call("prepare", Path("prepare_request.json"))
+print(prepared["state"], prepared["prepared_reference"])
+# A later status call supplies the opaque BeiLong job/prepared reference.
+status = call("status", Path("status_request.json"))
+print(status["state"], status["job_reference"])
+```
+
+For `submit`, preserve the subprocess exit code and response. A timeout or exit code 5 is `SUBMISSION_UNKNOWN`; call `reconcile` with the same invocation/idempotency key and prepared reference, never `submit` again. In the current v1 release, Pipeline launches are noninteractive and `submit` therefore fails closed at the TTY gate.
+
 ## Request envelope
 
 The full machine-readable shape is in `schemas/pipeline-hpc-call-1.0.0.request.schema.json`.
