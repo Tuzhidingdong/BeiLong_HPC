@@ -206,6 +206,79 @@ The offending line contained confidential coordinates
         self.assertNotIn("/private/project", summary)
         self.assertNotIn("confidential coordinates", summary)
 
+    def test_pipeline_validate_input_envelope_normalizes_deck_and_dependencies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            deck_dir = root / "source files"
+            basis_dir = deck_dir / "basis"
+            basis_dir.mkdir(parents=True)
+            deck = deck_dir / "primary input.inp"
+            basis = basis_dir / "BASIS_MOLOPT"
+            deck.write_text("&GLOBAL\n RUN_TYPE ENERGY\n&END GLOBAL\n", encoding="utf-8")
+            basis.write_text("BASIS DATA\n", encoding="utf-8")
+            profile = {
+                "software": "cp2k",
+                "module": "cp2k/2025.2",
+                "executable": "cp2k.psmp",
+                "expected_cp2k_version": "2025.2",
+            }
+            config_path = api.callable_config_path(root)
+            config_path.parent.mkdir(parents=True)
+            config_path.write_text(json.dumps({
+                "schema_version": 1,
+                "resource_profiles": {"cp2k-2025.2": profile},
+            }), encoding="utf-8")
+            shared_package = {
+                "package_id": "pkg-validate-input",
+                "calculation_operation": "cp2k.validate_input",
+                "resource_profile": "cp2k-2025.2",
+                "requested_outputs": [],
+                "inputs": [{
+                    "artifact_id": "artifact-deck",
+                    "sha256": api.sha256_file(deck),
+                    "format_id": "cp2k_input",
+                    "role": "primary_input",
+                    "local_path": str(deck),
+                }],
+                "dependencies": [{
+                    "reference": "sha256:" + api.sha256_file(basis),
+                    "sha256": api.sha256_file(basis),
+                    "format_id": None,
+                    "role": "dependency:basis",
+                    "name": "basis/BASIS_MOLOPT",
+                    "local_path": str(basis),
+                }],
+            }
+            request = {
+                "contract_id": api.CONTRACT_ID,
+                "contract_version": api.CONTRACT_VERSION,
+                "backend_id": api.BACKEND_ID,
+                "operation": "validate_input",
+                "invocation_id": "validate-input-001",
+                "idempotency_key": "validate-input-key-001",
+                "pipeline_reference": {
+                    "project_run_id": "project-run-001",
+                    "workflow_run_id": "workflow-run-001",
+                    "task_id": "task-validate-001",
+                    "stage_id": "stage-validate-001",
+                },
+                "package": shared_package,
+                "package_sha256": api.contract_package_digest(shared_package),
+            }
+            with mock.patch.object(api, "installed_project_root", return_value=root):
+                internal = api.normalize_shared_request(request)
+                validated = api.validate_package(internal)
+            self.assertEqual(validated["package_sha256"], request["package_sha256"])
+            self.assertEqual(validated["expected_cp2k_version"], "2025.2")
+            self.assertEqual(validated["batch_script"], None)
+            self.assertIsNone(validated["application_check"])
+            self.assertEqual(len(validated["files"]), 2)
+            self.assertEqual(validated["files"][0]["role"], "primary_input")
+            self.assertEqual(validated["files"][1]["role"], "dependency:basis")
+            self.assertEqual(validated["files"][0]["remote_path"], "files/primary input.inp")
+            self.assertEqual(validated["files"][1]["remote_path"], "files/basis/BASIS_MOLOPT")
+            self.assertFalse(api.ledger_dir(root).exists())
+
     def test_validate_input_returns_version_executable_digest_and_check_receipt_without_submission(self):
         with tempfile.TemporaryDirectory() as root:
             deck = Path(root) / "输入 deck 名称.inp"
