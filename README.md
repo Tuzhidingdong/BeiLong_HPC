@@ -13,6 +13,11 @@ BeiLong_HPC/
 │   ├── references/
 │   ├── scripts/
 │   └── templates/
+├── docs/
+│   └── callable-interface.md
+├── schemas/
+│   ├── pipeline-hpc-call-1.0.0.request.schema.json
+│   └── pipeline-hpc-call-1.0.0.response.schema.json
 ├── tests/
 │   ├── smoke/
 │   │   └── cp2k-2025.2-h2/
@@ -45,6 +50,25 @@ git pull origin main
 ~~~
 
 The installer preserves unrelated local files, including the local job ledger. It does not alter SSH configuration, connect to BSCC, upload data, install software, or submit jobs. When this repository itself is the active workspace, the Skill is already in the correct location.
+
+## Direct callable interface
+
+This repository exposes the BeiLong workflow through the local Python entry point `scripts/bscc_a_interface.py`. Pipeline invokes the configured executable directly; it does not call OpenCode/Agent runtime and does not reproduce SSH/SCP/Slurm/job-record logic.
+
+```powershell
+$Python = (Get-Command python -ErrorAction Stop).Source
+$Skill = ".agents\skills\bscc-a-hpc-workflow"
+& $Python "$Skill\scripts\bscc_a_interface.py" capabilities
+& $Python "$Skill\scripts\bscc_a_interface.py" preflight --request "$RequestFile"
+```
+
+The shared contract is `pipeline-hpc-call/1.0.0`; request/response schemas and the complete CLI, digest, state, exit-code, authorization, idempotency and recovery contract are in [docs/callable-interface.md](docs/callable-interface.md). The executable supports `capabilities`, `preflight`, `prepare`, `submit`, `status`, `reconcile`, and `collect`. It reuses the existing Skill workflow and `bscc_a_job_record.py` ledger.
+
+Copy `templates/project-config/callable-config.example.json` to the ignored active-project path `<project>/.agents/skills/bscc-a-hpc-workflow/.hpc/callable-config.json` and add only owner-approved local resource profiles. The example intentionally defines no guessed defaults.
+
+**Authorization limitation:** the existing Skill has no machine-verifiable authorization API. The callable v1 therefore requires the existing authorization object to bind the exact package digest and operation plus a local interactive TTY confirmation. Non-interactive `submit` is intentionally denied and exposed as such through `capabilities`; do not remove the gate until an authoritative approval contract is available.
+
+The tests and CI use mocked remote commands only. CI never connects to BSCC-A or submits a Slurm job.
 
 ## Verified workstation connection
 
