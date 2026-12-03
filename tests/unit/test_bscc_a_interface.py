@@ -105,7 +105,7 @@ class CallableInterfaceTests(unittest.TestCase):
         return {
             "resource_profile": self._sample_profile(),
             "executable": "cp2k.psmp",
-            "primary_input": "files/input.inp",
+            "primary_input": "files/输入 deck 名称.inp",
             "application_check": {
                 "stdout": "logs/cp2k.out",
                 "success_marker": "PROGRAM ENDED AT",
@@ -121,7 +121,7 @@ class CallableInterfaceTests(unittest.TestCase):
         primary.write_text("&GLOBAL\n RUN_TYPE ENERGY\n&END GLOBAL\n", encoding="utf-8")
         script.write_text("#!/usr/bin/env bash\n#SBATCH --job-name=wcl\n", encoding="utf-8")
         primary_row = {
-            "local_path": str(primary), "remote_path": "files/input.inp",
+            "local_path": str(primary), "remote_path": "files/输入 deck 名称.inp",
             "sha256": api.sha256_file(primary), "size_bytes": primary.stat().st_size,
             "artifact_id": "artifact-input", "format_id": "cp2k_input", "role": "primary_input",
         }
@@ -208,7 +208,7 @@ The offending line contained confidential coordinates
 
     def test_validate_input_returns_version_executable_digest_and_check_receipt_without_submission(self):
         with tempfile.TemporaryDirectory() as root:
-            deck = Path(root) / "input.inp"
+            deck = Path(root) / "输入 deck 名称.inp"
             deck.write_text("&GLOBAL\n RUN_TYPE ENERGY\n&END GLOBAL\n", encoding="utf-8")
             digest = api.sha256_file(deck)
             item = {
@@ -228,7 +228,7 @@ The offending line contained confidential coordinates
                 "expected_cp2k_version": "2025.2",
                 "primary_input": "files/input.inp",
                 "files": [item],
-                "_file_by_remote": {"files/input.inp": item},
+                "_file_by_remote": {"files/输入 deck 名称.inp": item},
             })
             request = {
                 "operation": "validate_input",
@@ -271,7 +271,7 @@ The offending line contained confidential coordinates
             cleanup.assert_called_once()
             remote_command = remote.call_args.args[2]
             self.assertIn("--version", remote_command)
-            self.assertIn("--check -i input.inp", remote_command)
+            self.assertIn("--check -i '输入 deck 名称.inp'", remote_command)
             self.assertNotIn("sbatch", remote_command.lower())
 
     def test_validate_input_failure_is_blocked_and_reports_only_sanitized_summary(self):
@@ -332,6 +332,7 @@ The offending line contained confidential coordinates
                     api.do_submit(request, package)
                 self.assertEqual(retry.exception.code, "SUBMISSION_UNKNOWN_REQUIRES_RECONCILE")
                 remote_submit.assert_called_once()
+                self.assertIn("sbatch", remote_submit.call_args.args[2])
                 reconcile_request = {
                     "operation": "reconcile",
                     "invocation": invocation,
