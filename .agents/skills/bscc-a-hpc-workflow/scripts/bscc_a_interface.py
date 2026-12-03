@@ -1666,8 +1666,8 @@ def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any
             if staged_digest != item["sha256"]:
                 raise InterfaceError("STAGED_PACKAGE_CHANGED", f"Staged file changed after prepare: {item['remote_path']}", EXIT_BLOCKED,
                                      {"expected": item["sha256"], "actual": staged_digest})
-        # Refresh the selected partition's live state/time limit before the
-        # existing Skill authorization receipt is checked.
+        # Refresh the selected partition's live state/time limit after the
+        # authorization verifier has returned a verifiable receipt.
         remote_preflight(package, config, ssh_exe)
         # The verified receipt is already bound to this immutable package.
         # Recheck bytes and live policy immediately before the submission boundary.
