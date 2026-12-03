@@ -315,7 +315,7 @@ The offending line contained confidential coordinates
             with (
                 mock.patch.object(api, "ssh_defaults", return_value=("ssh-config", "ssh.exe", "scp.exe")),
                 mock.patch.object(api, "install_batch_script"),
-                mock.patch.object(api, "remote_sha", side_effect=lambda path, *_: digest_by_remote[Path(path).relative_to(api.make_job_dir(key_hash)).as_posix()]),
+                mock.patch.object(api, "remote_sha", side_effect=lambda path, *_: digest_by_remote[str(path).replace(api.make_job_dir(key_hash).rstrip("/") + "/", "", 1)]),
                 mock.patch.object(api, "remote_preflight", return_value={}),
                 mock.patch.object(api, "prompt_authorization"),
                 mock.patch.object(api, "remote_command", remote_submit),
