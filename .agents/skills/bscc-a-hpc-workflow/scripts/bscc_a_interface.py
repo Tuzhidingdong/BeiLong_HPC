@@ -1312,7 +1312,7 @@ def operation_capabilities() -> dict[str, Any]:
                                    "status": "read-only scheduler sync through the existing job-record helper",
                                    "reconcile": "read-only exact Slurm comment lookup; never resubmits",
                                    "collect": "retrieves only selected outputs and verifies SHA-256"},
-            "local_configuration_required": ["backend_local.project_root", "<project>/.agents/skills/bscc-a-hpc-workflow/.hpc/callable-config.json"],
+            "local_configuration_required": ["<project>/.agents/skills/bscc-a-hpc-workflow/.hpc/callable-config.json"],
         },
     )
 
