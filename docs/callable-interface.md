@@ -198,9 +198,11 @@ A successful `validate_input` returns `VALIDATED` with:
 
 A scheduler-only COMPLETED state is not application success. The existing job record must also verify zero scheduler exit, the application normal-termination marker and expected outputs.
 
-### Authorization blocker
+### Existing USER_SUPPLIED authorization receipt
 
-The existing Skill does not expose a machine-verifiable authorization-receipt API. The CLI checks that a supplied authorization object contains an authorization reference and exactly matches the package SHA-256 and calculation operation, but it cannot verify that the reference was actually approved through the existing Skill/user-authorization path. It therefore rejects every `submit` with `AUTHORIZATION_RECEIPT_UNVERIFIABLE` before writing the submission intent or invoking `sbatch`. It does not invent an additional TTY phrase, boolean or caller-string trust mechanism. `capabilities` advertises this blocker. Callable submission remains disabled until the existing authorization provider exposes a machine-verifiable receipt.
+For Pipeline USER_SUPPLIED calculations, `submit` now requires the existing persisted authorization record and validation report created by Pipeline's explicit exact-package confirmation flow. The caller supplies private local references to those two files plus the package root, parent package digest, selected case ID, deck/dependency digests, runtime-config digest, backend ID and resource-profile ID. The backend independently checks the authorization-record digest, binding digest, report digest, READY status, parent package/report binding, selected case/run type, exact submitted input/dependency bytes, CP2K executable identity, backend and resource binding before it writes a submission intent or invokes `sbatch`.
+
+This reuses the existing Pipeline USER_SUPPLIED confirmation record; it does not create another approval mechanism. The record itself explicitly describes its actor as a declared local identity that is **not cryptographically authenticated**. The backend verifies the persisted record and its exact bindings; it does not claim a digital signature or independently authenticate the human actor. A bare approval string, boolean or TTY phrase remains insufficient. Missing, stale or mismatched evidence blocks submission before any remote mutation.
 
 ### Idempotency and unknown submission
 
@@ -208,9 +210,9 @@ The idempotency key is hashed and used to create an intent under the existing Be
 
 Immediately before the one permitted `sbatch` call, the intent is persisted as `SUBMISSION_UNKNOWN`. A timeout, lost response or malformed scheduler receipt remains unknown. A repeated submit is blocked; the caller must invoke `reconcile`. Reconciliation uses the exact opaque Slurm comment only. Zero matches stays unknown; multiple matches are blocked for manual review; exactly one match is attached to the existing BeiLong job record. Reconciliation never submits.
 
-### Output-reference limitation
+### Output handoff
 
-`collect` verifies selected output bytes and stores digest metadata in the existing BeiLong job record. The response currently exposes only an opaque `beilong-output:` reference plus digest/format/role; it does not expose an absolute local path. A local Pipeline integration that needs to register the file bytes must add an owner-resolvable local materialization mechanism for this opaque reference. Do not weaken the path-privacy boundary by returning raw local or remote paths.
+`collect` verifies selected output bytes and stores digest metadata in the existing BeiLong job record. The response exposes the opaque `beilong-output:` reference and a safe `local_relative_path` basename relative to the primary input directory. It never returns an absolute workstation or cluster path. Pipeline resolves that basename against its already-known primary-input directory, rejects traversal/symlinks, and independently re-hashes the local bytes before registering an Artifact.
 
 ## Tests and acceptance
 
