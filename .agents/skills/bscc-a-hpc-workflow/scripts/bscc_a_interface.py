@@ -348,6 +348,16 @@ def validate_invocation(request: dict[str, Any]) -> dict[str, str]:
             raise InterfaceError("INVALID_INVOCATION_REFERENCE", f"Pipeline invocation reference {name} must be a non-empty stable identifier", EXIT_INVALID)
         values[name] = value.strip()
     return values
+
+
+def validate_resources(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise InterfaceError("RESOURCE_PROFILE_REQUIRED", "package.resource_profile is required", EXIT_INVALID)
+    required = ("partition", "nodes", "ntasks", "cpus_per_task", "memory", "time")
+    out = dict(raw)
+    missing = [x for x in required if x not in out or out[x] in (None, "")]
+    if missing:
+        raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", f"Missing resource fields: {', '.join(Missing)}", EXIT_INVALID)
     for key in ("nodes", "ntasks", "cpus_per_task"):
         try:
             value = int(out[key])
@@ -528,14 +538,6 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
         "batch_script": script_rel,
         "files": manifest,
         "calculation_operation": calculation.strip(),
-        "software": software.strip(),
-        "module": module.strip(),
-        "workload_class": workload.strip() if workload else "",
-        "purpose": purpose,
-        "resource_profile": resources,
-        "application_check": {"stdout": stdout_rel, "success_marker": marker, "expected_outputs": outputs},
-        "selected_outputs": selected,
-    }
         "software": software.strip(),
         "module": module.strip(),
         "workload_class": workload.strip() if workload else "",
@@ -892,6 +894,10 @@ def make_intent(package: dict[str, Any], invocation: dict[str, str], key_hash: s
     primary = by_remote[package["primary_input"]]
     script = by_remote[package["batch_script"]]
     now = utc_now()
+    return {
+        "schema_version": 1,
+        "job_id": None,
+        "created_at_utc": now,
         "updated_at_utc": now,
         "status": state,
         "purpose": package["purpose"],
@@ -1430,6 +1436,8 @@ def reconcile_remote(intent: dict[str, Any], config: str, ssh_exe: str) -> list[
 def do_reconcile(request: dict[str, Any], package: dict[str, Any] | None = None) -> dict[str, Any]:
     path, record, root = lookup_invocation(request, package)
     if record.get("job_id"):
+        return do_status(request, package)
+    if record.get("status") != "SUBMISSION_UNKNOWN":
         return response_for_record(record, path)
     config, ssh_exe, _ = ssh_defaults(request)
     with invocation_lock(ledger_dir(root) / f"{path.stem}.lock"):
