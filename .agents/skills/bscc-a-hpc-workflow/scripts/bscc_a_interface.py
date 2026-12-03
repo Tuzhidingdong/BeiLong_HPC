@@ -127,6 +127,35 @@ def response(state: str, *, code: str = "OK", message: str = "", **fields: Any) 
     diagnostics = normalize_diagnostics(fields.pop("diagnostics", []))
     if code != "OK":
         diagnostics.append({"code": code, "message": redact_message(message)})
+    safe_outputs = []
+    for item in fields.pop("outputs", []) or []:
+        if not isinstance(item, dict):
+            safe_outputs.append(_redact_value(item))
+            continue
+        safe_item = _redact_value(item)
+        local_raw = item.get("local_path")
+        if local_raw is not None:
+            if not isinstance(local_raw, str) or not local_raw.strip():
+                raise InterfaceError("OUTPUT_LOCAL_PATH_INVALID", "Collected output local_path must be a non-empty path", EXIT_BLOCKED)
+            local_candidate = Path(local_raw).expanduser()
+            if local_candidate.is_symlink():
+                raise InterfaceError("OUTPUT_LOCAL_PATH_INVALID", "Collected output must be a regular non-symlink local file", EXIT_BLOCKED)
+            try:
+                local_file = local_candidate.resolve(strict=True)
+            except OSError as exc:
+                raise InterfaceError("OUTPUT_LOCAL_PATH_INVALID", "Collected output local file is unavailable", EXIT_BLOCKED) from exc
+            if not local_file.is_file() or local_file.is_symlink():
+                raise InterfaceError("OUTPUT_LOCAL_PATH_INVALID", "Collected output must be a regular non-symlink local file", EXIT_BLOCKED)
+            expected_sha = item.get("sha256")
+            if not isinstance(expected_sha, str) or not SHA_RE.fullmatch(expected_sha):
+                raise InterfaceError("OUTPUT_LOCAL_DIGEST_INVALID", "Collected output requires a lowercase SHA-256", EXIT_BLOCKED)
+            actual_sha = sha256_file(local_file)
+            if actual_sha != expected_sha:
+                raise InterfaceError("OUTPUT_LOCAL_DIGEST_MISMATCH", "Collected output local bytes do not match the returned SHA-256", EXIT_BLOCKED)
+            if item.get("size_bytes") is not None and int(item["size_bytes"]) != local_file.stat().st_size:
+                raise InterfaceError("OUTPUT_LOCAL_SIZE_MISMATCH", "Collected output local byte size differs from its receipt", EXIT_BLOCKED)
+            safe_item["local_path"] = str(local_file)
+        safe_outputs.append(safe_item)
     out = {
         "contract_id": CONTRACT_ID,
         "contract_version": CONTRACT_VERSION,
@@ -141,7 +170,7 @@ def response(state: str, *, code: str = "OK", message: str = "", **fields: Any) 
         "prepared_reference": fields.pop("prepared_reference", None),
         "job_reference": fields.pop("job_reference", None),
         "job_record_reference": fields.pop("job_record_reference", None),
-        "outputs": _redact_value(fields.pop("outputs", []) or []),
+        "outputs": safe_outputs,
         "validation": fields.pop("validation", None),
         "capabilities": fields.pop("capabilities", None),
         "diagnostics": diagnostics,
@@ -1313,6 +1342,7 @@ def response_for_record(record: dict[str, Any], path: Path | None = None, *, ope
             "format_id": item.get("format_id"), "role": item.get("role"),
             "uri": item.get("uri"), "size_bytes": item.get("size_bytes"),
             "local_relative_path": item.get("local_relative_path"),
+            "local_path": item.get("local_path"),
         })
     diagnostics = list(record.get("diagnostics", []))
     if state == "BLOCKED" and record.get("slurm", {}).get("state") == "COMPLETED":
@@ -2229,7 +2259,7 @@ def do_collect(request: dict[str, Any]) -> dict[str, Any]:
         RECORD.update(update_args)
     latest = RECORD.load(path)
     latest.setdefault("interface", {})["collected_outputs"] = [
-        {k: x[k] for k in ("artifact_id", "format_id", "role", "sha256", "size_bytes", "uri", "local_relative_path")} for x in collected
+        {k: x[k] for k in ("artifact_id", "format_id", "role", "sha256", "size_bytes", "uri", "local_relative_path", "local_path")} for x in collected
     ]
     RECORD.save(path, latest)
     return response_for_record(latest, path)
