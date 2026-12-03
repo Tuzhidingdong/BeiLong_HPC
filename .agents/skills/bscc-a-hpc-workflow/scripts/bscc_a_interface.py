@@ -729,6 +729,122 @@ def validate_batch_script(script: str, resources: dict[str, Any]) -> None:
         raise InterfaceError("MODULE_NOUNSET_UNSAFE", "Do not enable nounset in BSCC Modules batch scripts", EXIT_BLOCKED)
 
 
+def render_batch_script(package: dict[str, Any]) -> str:
+    """Render the BeiLong-owned CP2K Slurm script from its local profile."""
+    resources = package["resource_profile"]
+    template = resources.get("launch_command_template")
+    if not isinstance(template, str) or not template.strip() or any(c in template for c in "\r\n\x00"):
+        raise InterfaceError("LAUNCH_TEMPLATE_INVALID", "Local profile launch_command_template must be one non-empty shell command line", EXIT_BLOCKED)
+    placeholders = re.findall(r"\{([^{}]+)\}", template)
+    allowed = {"executable", "input", "stdout", "ntasks", "cpus_per_task"}
+    unknown = sorted(set(placeholders) - allowed)
+    if unknown:
+        raise InterfaceError("LAUNCH_TEMPLATE_PLACEHOLDER_UNSUPPORTED", "Local launch template contains unsupported placeholders: " + ", ".join(unknown), EXIT_BLOCKED)
+    required_placeholders = {"executable", "input", "stdout"}
+    if not required_placeholders.issubset(set(placeholders)):
+        raise InterfaceError("LAUNCH_TEMPLATE_PLACEHOLDER_MISSING", "Local launch template must use {executable}, {input}, and {stdout}", EXIT_BLOCKED)
+    primary = PurePosixPath(package["primary_input"])
+    input_name = shlex.quote(primary.name)
+    stdout_expr = '"${SLURM_SUBMIT_DIR:?}"/' + shlex.quote(package["application_check"]["stdout"])
+    values = {
+        "executable": shlex.quote(package["executable"]),
+        "input": input_name,
+        "stdout": stdout_expr,
+        "ntasks": str(resources["ntasks"]),
+        "cpus_per_task": str(resources["cpus_per_task"]),
+    }
+    command_line = re.sub(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda match: values[match.group(1)], template.strip())
+    if re.search(r"\{[^{}]*\}", command_line) or any(c in command_line for c in "\r\n\x00"):
+        raise InterfaceError("LAUNCH_TEMPLATE_RENDER_FAILED", "Local launch template could not be safely rendered", EXIT_BLOCKED)
+
+    directives = [
+        "#!/usr/bin/env bash",
+        "#SBATCH --job-name=wcl",
+        f"#SBATCH --partition={resources['partition']}",
+        f"#SBATCH --nodes={resources['nodes']}",
+        f"#SBATCH --ntasks={resources['ntasks']}",
+        f"#SBATCH --cpus-per-task={resources['cpus_per_task']}",
+        f"#SBATCH --mem={resources['memory']}",
+        f"#SBATCH --time={resources['time']}",
+        f"#SBATCH --output={REMOTE_LOGS}/wcl-%j.out",
+        f"#SBATCH --error={REMOTE_LOGS}/wcl-%j.err",
+    ]
+    for key, flag in (("account", "--account"), ("qos", "--qos"), ("gres", "--gres")):
+        value = resources.get(key)
+        if value:
+            directives.append(f"#SBATCH {flag}={value}")
+
+    setup = [
+        "set -eo pipefail",
+        "umask 077",
+        'cd -- "${SLURM_SUBMIT_DIR:?}"',
+    ]
+    output_paths = [package["application_check"]["stdout"]]
+    output_paths.extend(package["application_check"].get("expected_outputs", []))
+    output_paths.extend(item["remote_path"] for item in package["selected_outputs"])
+    for output in output_paths:
+        parent = str(PurePosixPath(output).parent)
+        if parent != ".":
+            setup.append('mkdir -p -- "${SLURM_SUBMIT_DIR:?}"/' + shlex.quote(parent))
+    deck_parent = str(primary.parent)
+    if deck_parent != ".":
+        setup.append('cd -- "${SLURM_SUBMIT_DIR:?}"/' + shlex.quote(deck_parent))
+    setup.extend([
+        "source /public1/soft/modules/module.sh",
+        "module load " + shlex.quote(resources["module"]),
+        command_line,
+    ])
+    script = "\n".join(directives + [""] + setup) + "\n"
+    validate_batch_script(script, resources)
+    return script
+
+
+def install_batch_script(package: dict[str, Any], key_hash: str) -> None:
+    """Persist one deterministic generated script in the ignored private Skill area."""
+    script = render_batch_script(package)
+    content = script.encode("utf-8")
+    hpc_root = Path(package["project_root"]) / ".agents" / "skills" / "bscc-a-hpc-workflow" / ".hpc"
+    if not hpc_root.exists():
+        hpc_root.mkdir(mode=0o700)
+    script_root = hpc_root / "callable-scripts"
+    if not script_root.exists():
+        script_root.mkdir(mode=0o700)
+    target = script_root / f"{key_hash}.slurm"
+    digest = sha256_bytes(content)
+    if target.exists():
+        if target.is_symlink() or not target.is_file() or sha256_file(target) != digest:
+            raise InterfaceError("LOCAL_BATCH_SCRIPT_COLLISION", "Generated BeiLong batch script path already exists with different content; refusing to overwrite", EXIT_BLOCKED)
+    else:
+        try:
+            fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            if target.is_symlink() or not target.is_file() or sha256_file(target) != digest:
+                raise InterfaceError("LOCAL_BATCH_SCRIPT_COLLISION", "Generated BeiLong batch script appeared with different content; refusing to overwrite", EXIT_BLOCKED)
+        else:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+    remote_path = "scripts/job.slurm"
+    if remote_path in package["_file_by_remote"]:
+        existing = package["_file_by_remote"][remote_path]
+        if existing.get("sha256") != digest:
+            raise InterfaceError("GENERATED_SCRIPT_PATH_COLLISION", "Package already contains a different file at scripts/job.slurm", EXIT_BLOCKED)
+        package["batch_script"] = remote_path
+        return
+    row = {
+        "local_path": str(target.resolve(strict=True)),
+        "remote_path": remote_path,
+        "sha256": digest,
+        "size_bytes": len(content),
+        "artifact_id": "beilong-generated-script:" + key_hash[:20],
+        "format_id": "slurm_batch_script",
+        "role": "batch_script",
+    }
+    package["files"].append(row)
+    package["_file_by_remote"][remote_path] = row
+    package["batch_script"] = remote_path
+
 def invocation_hash(ref: str) -> str:
     return sha256_bytes(ref.encode("utf-8"))
 
@@ -1397,6 +1513,9 @@ def do_validate_input(request: dict[str, Any], package: dict[str, Any]) -> dict[
 def do_preflight(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any]:
     invocation = validate_invocation(request)
     config, ssh_exe, _ = ssh_defaults(request)
+    # Render/validate the same backend-owned script that prepare will persist,
+    # but do not write a local script, create remote directories or upload files.
+    render_batch_script(package)
     remote_preflight(package, config, ssh_exe)
     return response("READY", package_sha256=package["package_sha256"],
                     input_digests=[{k: x[k] for k in ("artifact_id", "format_id", "role", "sha256", "size_bytes")} for x in package["files"]],
@@ -1427,7 +1546,9 @@ def do_prepare(request: dict[str, Any], package: dict[str, Any]) -> dict[str, An
                 raise InterfaceError("SUBMISSION_UNKNOWN_REQUIRES_RECONCILE", "Cannot prepare or submit again while this idempotency reference is SUBMISSION_UNKNOWN; call reconcile", EXIT_UNKNOWN)
             if intent.get("status") == "BLOCKED":
                 raise InterfaceError("INVOCATION_BLOCKED", "This idempotency reference is already BLOCKED; use a new reference after correcting the package", EXIT_BLOCKED)
+            install_batch_script(package, key_hash)
         else:
+            install_batch_script(package, key_hash)
             intent_file = intent_path(root, key_hash)
             intent = make_intent(package, invocation, key_hash, job_dir, "PREPARING")
             RECORD.save(intent_file, intent)
@@ -1439,7 +1560,7 @@ def do_prepare(request: dict[str, Any], package: dict[str, Any]) -> dict[str, An
         return response("PREPARED", package_sha256=package["package_sha256"],
                         prepared_reference=opaque_reference("beilong-prepared", key_hash),
                         job_record_reference=opaque_reference("beilong-record", intent_file.name),
-                        input_digests=[{k: x[k] for k in ("artifact_id", "format_id", "role", "sha256", "size_bytes")} for x in package["files"]])
+                        input_digests=[{k: x[k] for k in ("artifact_id", "format_id", "role", "sha256", "size_bytes")} for x in package["files"] if x.get("role") != "batch_script"])
 
 
 def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> None:
@@ -1494,6 +1615,7 @@ def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any
             raise InterfaceError("SUBMISSION_UNKNOWN_REQUIRES_RECONCILE", "This invocation may already have been submitted; reconcile it instead of submitting again", EXIT_UNKNOWN)
         if intent.get("status") != "PREPARED":
             raise InterfaceError("PACKAGE_NOT_PREPARED", f"Cannot submit from local state {intent.get('status')}", EXIT_BLOCKED)
+        install_batch_script(package, key_hash)
         # Verify every staged file again immediately before authorization/submission.
         # A changed remote package cannot inherit an earlier approval.
         for item in package["files"]:
