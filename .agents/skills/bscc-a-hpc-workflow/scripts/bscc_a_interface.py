@@ -1090,7 +1090,7 @@ def remote_relative_path(job_dir: str, remote_path: str) -> str:
     Relative paths retain the existing strict validate_relpath policy.
     """
     if not isinstance(remote_path, str) or not remote_path or any(
-        char in remote_path for char in ("\\x00", "\\n", "\\r", "\\t", "\\\\")
+        char in remote_path for char in "\x00\n\r\t\\"
     ):
         raise InterfaceError("INVALID_REMOTE_PATH", "remote_path must be a valid POSIX path", EXIT_BLOCKED)
 
