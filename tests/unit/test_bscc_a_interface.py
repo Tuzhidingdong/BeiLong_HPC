@@ -79,6 +79,53 @@ class CallableInterfaceTests(unittest.TestCase):
     def test_remote_path_accepts_nested_relative_path(self):
         self.assertEqual(api.validate_relpath("inputs/main.inp", "test"), "inputs/main.inp")
 
+    def test_remote_path_accepts_absolute_target_only_inside_job_directory(self):
+        job_dir = "/remote/jobs/job-1"
+        self.assertEqual(
+            api.remote_relative_path(job_dir, job_dir + "/inputs/nested/main.inp"),
+            "inputs/nested/main.inp",
+        )
+        for unsafe in (
+            "/remote/jobs/other/main.inp",
+            job_dir + "/../escape/main.inp",
+            job_dir + "//inputs/main.inp",
+            job_dir + "/./inputs/main.inp",
+        ):
+            with self.subTest(remote_path=unsafe):
+                with self.assertRaises(api.InterfaceError):
+                    api.remote_relative_path(job_dir, unsafe)
+
+    def _assert_remote_parent_commands(self, commands, job_dir, expected_directories):
+        parent_commands = [command for command in commands if "base=$(realpath -e " in command]
+        self.assertEqual(len(parent_commands), len(expected_directories))
+        for command, expected in zip(parent_commands, expected_directories):
+            with self.subTest(expected_directory=expected):
+                self.assertNotIn("//", command)
+                self.assertIn(f"d={api.shlex.quote(expected)};", command)
+                self.assertIn(
+                    f"base=$(realpath -e {api.shlex.quote(job_dir)});",
+                    command,
+                )
+                self.assertIn('resolved=$(realpath -e "$d")', command)
+                # The remote shell compares the exact realpath result with the
+                # normalized target; any symlink or non-canonical path fails closed.
+                self.assertIn('test "$resolved" = "$d"', command)
+                self.assertEqual(api.PurePosixPath(expected).as_posix(), expected)
+
+    def test_ensure_remote_parent_normalizes_absolute_remote_path(self):
+        job_dir = "/remote/jobs/job-1"
+        target = job_dir + "/inputs/nested/main.inp"
+        success = type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        with mock.patch.object(api, "remote_command", return_value=success) as remote:
+            api.ensure_remote_parent(job_dir, target, "ssh-config", "ssh.exe")
+        commands = [call.args[2] for call in remote.call_args_list]
+        self._assert_remote_parent_commands(
+            commands,
+            job_dir,
+            [job_dir + "/inputs", job_dir + "/inputs/nested"],
+        )
+
+
     def test_short_sbatch_job_name_alias_does_not_pass_privacy_gate(self):
         script = "#!/bin/bash\n#SBATCH -J wcl\n#SBATCH --partition=amd_256\n"
         with self.assertRaises(api.InterfaceError) as error:
@@ -379,6 +426,119 @@ The offending line contained confidential coordinates
             self.assertIn("--version", remote_command)
             self.assertIn("--check -i '输入 deck 名称.inp'", remote_command)
             self.assertNotIn("sbatch", remote_command.lower())
+
+    def test_validate_input_upload_uses_normalized_absolute_remote_parent_paths(self):
+        with tempfile.TemporaryDirectory() as root:
+            deck = Path(root) / "primary.inp"
+            deck.write_text("&GLOBAL\\n RUN_TYPE ENERGY\\n&END GLOBAL\\n", encoding="utf-8")
+            digest = api.sha256_file(deck)
+            remote_input = "files/nested/primary.inp"
+            item = {
+                "local_path": str(deck),
+                "remote_path": remote_input,
+                "sha256": digest,
+                "size_bytes": deck.stat().st_size,
+                "artifact_id": "artifact-input",
+                "format_id": "cp2k_input",
+                "role": "primary_input",
+            }
+            package = self._sample_execution_package()
+            package.update({
+                "project_root": root,
+                "package_sha256": "a" * 64,
+                "calculation_operation": "cp2k.validate_input",
+                "expected_cp2k_version": "2025.2",
+                "primary_input": remote_input,
+                "files": [item],
+                "_file_by_remote": {remote_input: item},
+            })
+            request = {
+                "operation": "validate_input",
+                "invocation": {
+                    "invocation_id": "inv-validate-absolute-path",
+                    "idempotency_ref": "idem-validate-absolute-path",
+                    "pipeline_task_ref": "task-validate",
+                    "project_run_ref": "run",
+                    "pipeline_run_ref": "workflow",
+                    "stage_ref": "validate",
+                },
+            }
+            exe_sha = "b" * 64
+            validation_stdout = (
+                "__BEILONG_EXE_SHA256_BEGIN\\n" + exe_sha + "\\n__BEILONG_EXE_SHA256_END\\n"
+                "__BEILONG_VERSION_RC=0\\n"
+                "__BEILONG_VERSION_BEGIN\\nCP2K version 2025.2\\n__BEILONG_VERSION_END\\n"
+                "__BEILONG_CHECK_RC=0\\n"
+                "__BEILONG_CHECK_BEGIN\\nSUCCESS, the input could be parsed correctly.\\n__BEILONG_CHECK_END\\n"
+            )
+            success = type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            checked = type("Result", (), {"returncode": 0, "stdout": validation_stdout, "stderr": ""})()
+            commands = []
+
+            def fake_remote(config, ssh_exe, command, **kwargs):
+                commands.append(command)
+                return checked if "__BEILONG_EXE_SHA256_BEGIN" in command else success
+
+            with (
+                mock.patch.object(api, "ssh_defaults", return_value=("ssh-config", "ssh.exe", "scp.exe")),
+                mock.patch.object(api, "create_validation_workspace"),
+                mock.patch.object(api, "cleanup_validation_workspace"),
+                mock.patch.object(api.uuid, "uuid4", return_value=type("Token", (), {"hex": "test-token"})()),
+                mock.patch.object(api, "remote_command", side_effect=fake_remote),
+                mock.patch.object(api, "remote_sha", side_effect=[None, None, digest, digest]),
+                mock.patch.object(api.subprocess, "run", return_value=success),
+            ):
+                result = api.do_validate_input(request, package)
+
+            self.assertEqual(result["state"], "VALIDATED")
+            job_dir = api.REMOTE_ROOT + "/hpc/tmp/validate-test-token"
+            self._assert_remote_parent_commands(
+                commands,
+                job_dir,
+                [job_dir + "/files", job_dir + "/files/nested"],
+            )
+
+    def test_prepare_upload_uses_normalized_absolute_remote_parent_paths(self):
+        with tempfile.TemporaryDirectory() as root:
+            package = self._prepared_internal_package(Path(root))
+            invocation = {
+                "invocation_id": "inv-prepare-absolute-path",
+                "idempotency_ref": "idem-prepare-absolute-path",
+                "project_run_ref": "project-run",
+                "pipeline_run_ref": "workflow-run",
+                "pipeline_task_ref": "task-prepare",
+                "stage_ref": "prepare",
+            }
+            request = {"operation": "prepare", "invocation": invocation}
+            primary_sha = package["files"][0]["sha256"]
+            script_sha = package["files"][1]["sha256"]
+            success = type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            commands = []
+
+            def fake_remote(config, ssh_exe, command, **kwargs):
+                commands.append(command)
+                return success
+
+            with (
+                mock.patch.object(api, "ssh_defaults", return_value=("ssh-config", "ssh.exe", "scp.exe")),
+                mock.patch.object(api, "install_batch_script"),
+                mock.patch.object(api, "remote_command", side_effect=fake_remote),
+                mock.patch.object(api, "remote_sha", side_effect=[
+                    None, None, primary_sha, primary_sha,
+                    None, None, script_sha, script_sha,
+                ]),
+                mock.patch.object(api.subprocess, "run", return_value=success),
+            ):
+                result = api.do_prepare(request, package)
+
+            self.assertEqual(result["state"], "PREPARED")
+            key_hash = api.invocation_hash(invocation["idempotency_ref"])
+            job_dir = api.make_job_dir(key_hash)
+            self._assert_remote_parent_commands(
+                commands,
+                job_dir,
+                [job_dir + "/files", job_dir + "/scripts"],
+            )
 
     def test_validation_workspace_cleanup_failure_fails_closed(self):
         failed = type("Result", (), {"returncode": 1, "stdout": "", "stderr": "synthetic cleanup failure"})()
