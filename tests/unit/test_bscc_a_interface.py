@@ -438,8 +438,8 @@ The offending line contained confidential coordinates
             report_dir.mkdir()
             deck = Path(temp) / "Cu13_M2.inp"
             basis = Path(temp) / "BASIS_MOLOPT"
-            deck.write_text("&GLOBAL\\n RUN_TYPE GEO_OPT\\n&END GLOBAL\\n", encoding="utf-8")
-            basis.write_text("basis fixture\\n", encoding="utf-8")
+            deck.write_text("&GLOBAL\n RUN_TYPE GEO_OPT\n&END GLOBAL\n", encoding="utf-8")
+            basis.write_text("basis fixture\n", encoding="utf-8")
             deck_sha = api.sha256_file(deck)
             basis_sha = api.sha256_file(basis)
             parent_digest = "a" * 64
@@ -471,7 +471,7 @@ The offending line contained confidential coordinates
             report_digest = api.sha256_bytes(api.canonical_json(report_payload))
             report = {**report_payload, "report_digest": report_digest}
             report_path = report_dir / (report_digest + ".json")
-            report_path.write_text(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            report_path.write_text(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
             binding = {
                 "package_digest": parent_digest,
@@ -507,7 +507,7 @@ The offending line contained confidential coordinates
             authorization_record = {**authorization_payload, "authorization_digest": authorization_digest}
             authorization_path = authorization_dir / "usa-test-exact-case.json"
             authorization_path.write_text(
-                json.dumps(authorization_record, ensure_ascii=False, sort_keys=True, indent=2) + "\\n",
+                json.dumps(authorization_record, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
                 encoding="utf-8",
             )
 
@@ -547,7 +547,7 @@ The offending line contained confidential coordinates
             api.verify_authorization(request, package)
 
             # Changing the approved deck bytes after preparation must fail closed.
-            deck.write_text("&GLOBAL\\n RUN_TYPE ENERGY\\n&END GLOBAL\\n", encoding="utf-8")
+            deck.write_text("&GLOBAL\n RUN_TYPE ENERGY\n&END GLOBAL\n", encoding="utf-8")
             with self.assertRaises(api.InterfaceError) as changed:
                 api.verify_authorization(request, package)
             self.assertEqual(changed.exception.code, "AUTHORIZATION_DECK_BYTES_MISMATCH")
