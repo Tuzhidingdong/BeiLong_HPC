@@ -1,59 +1,389 @@
 {
-  "$schema":"https://json-schema.org/draft/2020-12/schema",
-  "title":"Pipeline HPC callable request envelope",
-  "type":"object",
-  "required":["contract_id","contract_version","backend_id","operation"],
-  "properties":{
-    "contract_id":{"const":"pipeline-hpc-call"},
-    "contract_version":{"const":"1.0.0"},
-    "backend_id":{"const":"beilong"},
-    "operation":{"enum":["capabilities","preflight","prepare","submit","status","reconcile","collect"]},
-    "invocation_id":{"type":"string","minLength":1},
-    "idempotency_key":{"type":"string","minLength":1},
-    "pipeline_reference":{"type":"object","properties":{
-      "project_run_id":{"type":"string"},"workflow_run_id":{"type":"string"},
-      "task_id":{"type":"string"},"stage_id":{"type":"string"}
-    },"additionalProperties":false},
-    "package":{"type":"object","required":["package_id","package_sha256","calculation_operation","resource_profile","inputs","requested_outputs"],
-      "properties":{
-        "package_id":{"type":"string","minLength":1},
-        "package_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
-        "calculation_operation":{"type":"string","minLength":1},
-        "resource_profile":{"type":"string","minLength":1,"description":"Backend-owned local profile identifier; never raw resource numbers."},
-        "inputs":{"type":"array","items":{"$ref":"#/$defs/input"}},
-        "requested_outputs":{"type":"array","items":{"$ref":"#/$defs/output"}},
-        "backend_options":{"type":"object","properties":{
-          "software":{"type":"string"},"module":{"type":"string"},
-          "workload_class":{"type":"string"},"purpose":{"enum":["smoke","production","benchmark"]},
-          "application_check":{"type":"object","required":["success_marker"],"properties":{
-            "stdout":{"type":"string"},"success_marker":{"type":"string"},
-            "expected_outputs":{"type":"array","items":{"type":"string"}}
-          },"additionalProperties":false}
-        },"additionalProperties":false}
-      },"additionalProperties":false},
-    "authorization":{"type":["object","null"],"properties":{
-      "authorization_ref":{"type":"string","minLength":1},
-      "package_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
-      "calculation_operation":{"type":"string","minLength":1}
-    },"required":["authorization_ref","package_sha256","calculation_operation"],"additionalProperties":false},
-    "backend_job_reference":{"type":["string","null"]},
-    "backend_local":{"type":"object","properties":{"project_root":{"type":"string","minLength":1}},"additionalProperties":false}
-  },
-  "$defs":{
-    "input":{"type":"object","required":["artifact_id","sha256","format_id","role","local_path","backend_remote_path"],
-      "properties":{"artifact_id":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
-      "format_id":{"type":"string"},"role":{"type":"string"},"local_path":{"type":"string"},
-      "backend_remote_path":{"type":"string"},"size_bytes":{"type":"integer","minimum":0}},
-      "additionalProperties":false},
-    "output":{"type":"object","required":["artifact_id","format_id","role","backend_remote_path"],
-      "properties":{"artifact_id":{"type":"string"},"format_id":{"type":"string"},"role":{"type":"string"},
-      "backend_remote_path":{"type":"string"}},"additionalProperties":false}
-  },
-  "allOf":[
-    {"if":{"properties":{"operation":{"enum":["preflight","prepare","submit"]}},"required":["operation"]},
-     "then":{"required":["invocation_id","idempotency_key","pipeline_reference","package","backend_local"]}},
-    {"if":{"properties":{"operation":{"enum":["status","reconcile","collect"]}},"required":["operation"]},
-     "then":{"required":["invocation_id","idempotency_key","pipeline_reference","backend_job_reference","backend_local"]}}
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pipeline HPC callable request envelope — BeiLong",
+  "type": "object",
+  "required": [
+    "contract_id",
+    "contract_version",
+    "backend_id",
+    "operation"
   ],
-  "additionalProperties":true
+  "properties": {
+    "contract_id": {
+      "const": "pipeline-hpc-call"
+    },
+    "contract_version": {
+      "const": "1.0.0"
+    },
+    "backend_id": {
+      "const": "beilong"
+    },
+    "operation": {
+      "enum": [
+        "capabilities",
+        "preflight",
+        "prepare",
+        "validate_input",
+        "submit",
+        "status",
+        "reconcile",
+        "collect"
+      ]
+    },
+    "invocation_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pipeline_reference": {
+      "type": "object",
+      "properties": {
+        "project_run_id": {
+          "type": "string"
+        },
+        "workflow_run_id": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "stage_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "package_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "package": {
+      "$ref": "#/$defs/package"
+    },
+    "authorization": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "authorization_ref",
+            "package_sha256",
+            "calculation_operation"
+          ],
+          "properties": {
+            "authorization_ref": {
+              "type": "string",
+              "minLength": 1
+            },
+            "package_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "calculation_operation": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "prepared_reference": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "backend_job_reference": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "backend_local": {
+      "type": "object",
+      "properties": {
+        "project_root": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "$defs": {
+    "package": {
+      "type": "object",
+      "required": [
+        "package_id",
+        "calculation_operation",
+        "resource_profile",
+        "inputs",
+        "requested_outputs"
+      ],
+      "properties": {
+        "package_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "package_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "calculation_operation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resource_profile": {
+          "type": "string",
+          "minLength": 1,
+          "description": "BeiLong-owned local resource-profile identifier. Never a set of Slurm numbers."
+        },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/input"
+          }
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dependency"
+          }
+        },
+        "requested_outputs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "backend_options": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "input": {
+      "type": "object",
+      "required": [
+        "sha256",
+        "local_path",
+        "role"
+      ],
+      "properties": {
+        "artifact_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "format_id": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "local_path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Private local path in the same workstation; never published in responses."
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    },
+    "dependency": {
+      "type": "object",
+      "required": [
+        "reference",
+        "sha256",
+        "role",
+        "name",
+        "local_path"
+      ],
+      "properties": {
+        "reference": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "format_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "local_path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Private local dependency path; never returned in responses."
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "capabilities"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {}
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "preflight"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {
+        "required": [
+          "invocation_id",
+          "idempotency_key",
+          "pipeline_reference"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "validate_input"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {
+        "required": [
+          "invocation_id",
+          "idempotency_key",
+          "pipeline_reference",
+          "package",
+          "package_sha256"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "enum": [
+              "prepare",
+              "submit"
+            ]
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {
+        "required": [
+          "invocation_id",
+          "idempotency_key",
+          "pipeline_reference",
+          "package",
+          "package_sha256"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "submit"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {
+        "required": [
+          "authorization"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "enum": [
+              "status",
+              "reconcile",
+              "collect"
+            ]
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {
+        "required": [
+          "invocation_id",
+          "idempotency_key",
+          "pipeline_reference"
+        ],
+        "anyOf": [
+          {
+            "required": [
+              "backend_job_reference"
+            ]
+          },
+          {
+            "required": [
+              "prepared_reference"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "additionalProperties": true
 }
