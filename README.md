@@ -53,22 +53,27 @@ The installer preserves unrelated local files, including the local job ledger. I
 
 ## Direct callable interface
 
-This repository exposes the BeiLong workflow through the local Python entry point `scripts/bscc_a_interface.py`. Pipeline invokes the configured executable directly; it does not call OpenCode/Agent runtime and does not reproduce SSH/SCP/Slurm/job-record logic.
+This repository exposes the BeiLong workflow through the local Python entry point `.agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_interface.py`. Pipeline invokes that executable directly; it does not call OpenCode/Agent runtime and does not reproduce SSH/SCP/Slurm/job-record logic.
 
 ```powershell
 $Python = (Get-Command python -ErrorAction Stop).Source
-$Skill = ".agents\skills\bscc-a-hpc-workflow"
-& $Python "$Skill\scripts\bscc_a_interface.py" capabilities
-& $Python "$Skill\scripts\bscc_a_interface.py" preflight --request "$RequestFile"
+$Interface = Join-Path (Get-Location) ".agents\skills\bscc-a-hpc-workflow\scripts\bscc_a_interface.py"
+& $Python $Interface capabilities
+& $Python $Interface preflight --request "$RequestFile"
+& $Python $Interface validate_input --request "$RequestFile"
 ```
 
-The shared contract is `pipeline-hpc-call/1.0.0`; request/response schemas and the complete CLI, digest, state, exit-code, authorization, idempotency and recovery contract are in [docs/callable-interface.md](docs/callable-interface.md). The executable supports `capabilities`, `preflight`, `prepare`, `submit`, `status`, `reconcile`, and `collect`. It reuses the existing Skill workflow and `bscc_a_job_record.py` ledger.
+The shared contract is `pipeline-hpc-call/1.0.0`; request/response schemas and the complete CLI, digest, state, exit-code, authorization, idempotency and recovery contract are in [docs/callable-interface.md](docs/callable-interface.md). Supported operations are `capabilities`, `preflight`, `validate_input`, `prepare`, `submit`, `status`, `reconcile` and `collect`. The interface reuses the existing Skill workflow and `bscc_a_job_record.py` job-record machinery.
 
-Copy `templates/project-config/callable-config.example.json` to the ignored active-project path `<project>/.agents/skills/bscc-a-hpc-workflow/.hpc/callable-config.json` and add only owner-approved local resource profiles. The example intentionally defines no guessed defaults.
+The read-only `validate_input` operation stages only the selected CP2K deck/dependencies into a temporary private directory, runs CP2K `--version` and `--check -i`, captures the executable SHA-256, and removes only that temporary directory. It does not write a job record or submit a calculation. `prepare` creates the batch script inside BeiLong from a local `launch_command_template` and owner-approved resource profile; Pipeline never renders or sends a Slurm script.
 
-**Authorization limitation:** the existing Skill has no machine-verifiable authorization API. The callable v1 therefore requires the existing authorization object to bind the exact package digest and operation plus a local interactive TTY confirmation. Non-interactive `submit` is intentionally denied and exposed as such through `capabilities`; do not remove the gate until an authoritative approval contract is available.
+Copy `templates/project-config/callable-config.example.json` to the ignored active-project path `<project>/.agents/skills/bscc-a-hpc-workflow/.hpc/callable-config.json` and add only owner-approved local profiles. The example intentionally defines no guessed defaults. The ignored `.hpc/callable-scripts/` directory stores the deterministic local generated script.
 
-The tests and CI use mocked remote commands only. CI never connects to BSCC-A or submits a Slurm job.
+**Authorization limitation:** the existing Skill has no machine-verifiable authorization receipt API. The callable requires an authorization object bound to the exact package SHA-256 and operation plus interactive local TTY confirmation. Non-interactive `submit` is intentionally denied and advertised as such through `capabilities`; do not remove this gate until an authoritative approval handoff exists.
+
+**Output handoff limitation:** selected outputs are checksum-verified and stored in the existing BeiLong record, while the response currently returns opaque `beilong-output:` references rather than private absolute local paths. Pipeline still needs an owner-resolvable local materialization step before it can consume collected bytes as downstream Artifacts. Do not weaken the path privacy boundary to make the first adapter pass.
+
+The tests and CI use synthetic files and mocked remote commands only. CI never connects to BSCC-A or submits a Slurm job.
 
 ## Verified workstation connection
 
