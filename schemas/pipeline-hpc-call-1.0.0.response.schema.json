@@ -155,6 +155,10 @@
           "uri": {
             "type": "string"
           },
+          "local_relative_path": {
+            "type": ["string", "null"],
+            "description": "Safe basename relative to the primary local input directory; never an absolute workstation path."
+          },
           "size_bytes": {
             "type": "integer",
             "minimum": 0
