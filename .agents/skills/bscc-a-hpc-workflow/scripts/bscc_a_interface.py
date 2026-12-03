@@ -399,6 +399,7 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
         internal["package"] = {
             "package_id": package.get("package_id") or "pkg-" + str(shared.get("package_sha256") or "")[:24],
             "claimed_package_sha256": shared.get("package_sha256"),
+            "parent_package_sha256": package.get("parent_package_sha256"),
             "project_root": str(project_root),
             "files": files,
             "calculation_operation": package.get("calculation_operation"),
@@ -1632,8 +1633,6 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     ref = auth.get("authorization_ref")
     if not isinstance(ref, str) or not ref.strip():
         raise InterfaceError("AUTHORIZATION_REFERENCE_REQUIRED", "authorization_ref must identify the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)
-    if auth.get("package_sha256") != package.get("package_sha256"):
-        raise InterfaceError("AUTHORIZATION_PACKAGE_MISMATCH", "Authorization must bind the exact immutable parent package SHA-256", EXIT_BLOCKED)
     if auth.get("calculation_operation") != package.get("calculation_operation"):
         raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "Authorization must bind the exact calculation operation", EXIT_BLOCKED)
 
@@ -1650,8 +1649,11 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
         raise InterfaceError("AUTHORIZATION_SCOPE_MISMATCH", "Receipt source or backend does not match this BeiLong invocation", EXIT_BLOCKED)
     if receipt.get("authorization_id") != ref or receipt.get("authorization_digest") != auth.get("authorization_digest"):
         raise InterfaceError("AUTHORIZATION_REFERENCE_MISMATCH", "Receipt identity/digest differs from the submitted authorization reference", EXIT_BLOCKED)
-    if receipt.get("package_digest") != auth.get("package_sha256"):
-        raise InterfaceError("AUTHORIZATION_PARENT_PACKAGE_MISMATCH", "Receipt parent package digest differs from the authorization", EXIT_BLOCKED)
+    if (
+        receipt.get("package_digest") != auth.get("package_sha256")
+        or receipt.get("package_digest") != package.get("parent_package_sha256")
+    ):
+        raise InterfaceError("AUTHORIZATION_PARENT_PACKAGE_MISMATCH", "Receipt parent package digest differs from the authorized parent package", EXIT_BLOCKED)
     if receipt.get("resource_profile") != package.get("resource_profile_id"):
         raise InterfaceError("AUTHORIZATION_RESOURCE_PROFILE_MISMATCH", "Receipt resource profile differs from the backend-local selected profile", EXIT_BLOCKED)
     if not isinstance(receipt.get("dependencies"), list):
