@@ -399,7 +399,7 @@ def validate_resources(raw: Any) -> dict[str, Any]:
     out = dict(raw)
     missing = [x for x in required if x not in out or out[x] in (None, "")]
     if missing:
-        raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", f"Missing resource fields: {', '.join(Missing)}", EXIT_INVALID)
+        raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", f"Missing resource fields: {', '.join(missing)}", EXIT_INVALID)
     for key in ("nodes", "ntasks", "cpus_per_task"):
         try:
             value = int(out[key])
@@ -438,12 +438,18 @@ def contract_package_digest(package: dict[str, Any]) -> str:
                 raise InterfaceError("PACKAGE_MANIFEST_INVALID", f"{label} entries must be objects", EXIT_INVALID)
             result.append({key: item.get(key) for key in keys})
         return result
+    input_rows = project(inputs, ("artifact_id", "sha256", "format_id", "role"), "inputs")
+    dependency_rows = project(dependencies, ("reference", "sha256", "format_id", "role", "name"), "dependencies")
     identity = {
+        "contract_id": CONTRACT_ID,
+        "contract_version": CONTRACT_VERSION,
+        "backend_id": BACKEND_ID,
+        "package_id": str(package.get("package_id") or ""),
         "calculation_operation": str(package.get("calculation_operation") or ""),
         "resource_profile": str(package.get("resource_profile") or ""),
         "requested_outputs": sorted(str(x) for x in requested),
-        "inputs": project(inputs, ("artifact_id", "sha256", "format_id", "role"), "inputs"),
-        "dependencies": project(dependencies, ("reference", "sha256", "format_id", "role", "name"), "dependencies"),
+        "inputs": sorted(input_rows, key=lambda row: (str(row.get("artifact_id") or ""), canonical_json(row))),
+        "dependencies": sorted(dependency_rows, key=lambda row: (str(row.get("reference") or ""), canonical_json(row))),
     }
     return sha256_bytes(canonical_json(identity))
 
