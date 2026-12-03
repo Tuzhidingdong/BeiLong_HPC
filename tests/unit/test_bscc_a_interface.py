@@ -512,7 +512,8 @@ The offending line contained confidential coordinates
             )
 
             package = {
-                "package_sha256": parent_digest,
+                "package_sha256": "e" * 64,
+                "parent_package_sha256": parent_digest,
                 "calculation_operation": "cp2k.geo_opt",
                 "resource_profile_id": resource_profile,
                 "files": [
