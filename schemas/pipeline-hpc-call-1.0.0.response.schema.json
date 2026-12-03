@@ -1,0 +1,29 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "title":"Pipeline HPC callable response envelope",
+  "type":"object",
+  "required":["contract_id","contract_version","backend_id","operation","state","backend_interface_version","backend_workflow_revision","diagnostics","outputs"],
+  "properties":{
+    "contract_id":{"const":"pipeline-hpc-call"},
+    "contract_version":{"const":"1.0.0"},
+    "backend_id":{"const":"beilong"},
+    "operation":{"type":["string","null"]},
+    "invocation_id":{"type":["string","null"]},
+    "state":{"enum":["READY","PREPARED","SUBMITTED","QUEUED","RUNNING","SUBMISSION_UNKNOWN","COMPLETED","FAILED","BLOCKED","UNAVAILABLE"]},
+    "backend_interface_version":{"type":"string"},
+    "backend_workflow_revision":{"type":"string"},
+    "package_sha256":{"type":["string","null"],"pattern":"^[0-9a-f]{64}$"},
+    "prepared_reference":{"type":["string","null"]},
+    "job_reference":{"type":["string","null"]},
+    "job_record_reference":{"type":["string","null"]},
+    "input_digests":{"type":"array","items":{"type":"object","required":["artifact_id","format_id","role","sha256","size_bytes"],
+      "properties":{"artifact_id":{"type":"string"},"format_id":{"type":"string"},"role":{"type":"string"},
+      "sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"size_bytes":{"type":"integer","minimum":0}},"additionalProperties":false}},
+    "outputs":{"type":"array","items":{"type":"object","required":["artifact_id","sha256","format_id","role","uri"],
+      "properties":{"artifact_id":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "format_id":{"type":"string"},"role":{"type":"string"},"uri":{"type":"string"},"size_bytes":{"type":"integer","minimum":0}},"additionalProperties":false}},
+    "capabilities":{"type":["object","null"]},
+    "diagnostics":{"type":"array","items":{"type":"object","required":["code","message"],"properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":true}}
+  },
+  "additionalProperties":false
+}
