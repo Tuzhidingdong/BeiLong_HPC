@@ -48,7 +48,7 @@ A nonzero exit is still accompanied by one structured JSON response, except when
 | `preflight` | Read-only workstation/SSH identity and fixed BSCC-A workspace check; does not create records or transfer files | Never |
 | `validate_input` | Hash-checks the exact local CP2K deck and dependency manifest, stages them into a private disposable directory, loads the configured CP2K module, captures `--version`, executable SHA-256 and `--check -i` result, then removes that disposable directory | Never |
 | `prepare` | Validates immutable package and current partition policy; renders the Slurm script from the BeiLong-local profile; stages only listed inputs, dependencies and generated script with SHA-256 verification; writes a preparation intent into the existing job-record directory | Never |
-| `submit` | Rechecks staged bytes and the selected partition policy, validates the digest-bound authorization and explicit local user confirmation, writes `SUBMISSION_UNKNOWN` before crossing the submission boundary, then calls `sbatch` once | One explicitly authorized submission |
+| `submit` | Rechecks staged bytes and selected partition policy, then verifies an authorization receipt from the existing Skill provider. The current Skill has no callable receipt verifier, so it fails closed with `AUTHORIZATION_RECEIPT_UNVERIFIABLE` before any `sbatch` call. Unknown-submit recovery remains implemented for when this verifier exists. | Disabled pending authorization-provider support |
 | `status` | Synchronizes the existing BeiLong job record using the existing helper; checks scheduler and application evidence | Never |
 | `reconcile` | Searches only the exact opaque Slurm comment for the invocation; zero/multiple matches never trigger a new submission | Never |
 | `collect` | Retrieves only selected declared outputs after the application is verified successful; rechecks SHA-256 and refuses to overwrite different local files | Never |
@@ -198,13 +198,9 @@ A successful `validate_input` returns `VALIDATED` with:
 
 A scheduler-only COMPLETED state is not application success. The existing job record must also verify zero scheduler exit, the application normal-termination marker and expected outputs.
 
-### Authorization limitation
+### Authorization blocker
 
-The existing Skill does not expose a machine-verifiable authorization-receipt API. The CLI therefore requires the submit request to contain `authorization_ref`, `package_sha256` and `calculation_operation`, with exact digest/operation matching, and additionally requires the local operator to type:
-
-`SUBMIT <exact-package-sha256>`
-
-A JSON boolean or arbitrary caller string is not proof of explicit user authorization. Because the Pipeline subprocess invocation is noninteractive, current `submit` calls from Pipeline are intentionally denied and `capabilities` advertises `noninteractive_submission: "DENIED"`. Do not remove this gate or fabricate an authorization receipt. Production integration remains disabled until an authoritative approval handoff is agreed and implemented.
+The existing Skill does not expose a machine-verifiable authorization-receipt API. The CLI checks that a supplied authorization object contains an authorization reference and exactly matches the package SHA-256 and calculation operation, but it cannot verify that the reference was actually approved through the existing Skill/user-authorization path. It therefore rejects every `submit` with `AUTHORIZATION_RECEIPT_UNVERIFIABLE` before writing the submission intent or invoking `sbatch`. It does not invent an additional TTY phrase, boolean or caller-string trust mechanism. `capabilities` advertises this blocker. Callable submission remains disabled until the existing authorization provider exposes a machine-verifiable receipt.
 
 ### Idempotency and unknown submission
 
