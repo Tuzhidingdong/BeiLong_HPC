@@ -48,10 +48,10 @@ A nonzero exit is still accompanied by one structured JSON response, except when
 | `preflight` | Read-only workstation/SSH identity and fixed BSCC-A workspace check; does not create records or transfer files | Never |
 | `validate_input` | Hash-checks the exact local CP2K deck and dependency manifest, stages them into a private disposable directory, loads the configured CP2K module, captures `--version`, executable SHA-256 and `--check -i` result, then removes that disposable directory | Never |
 | `prepare` | Validates immutable package and current partition policy; renders the Slurm script from the BeiLong-local profile; stages only listed inputs, dependencies and generated script with SHA-256 verification; writes a preparation intent into the existing job-record directory | Never |
-| `submit` | Rechecks staged bytes and selected partition policy, then verifies an authorization receipt from the existing Skill provider. The current Skill has no callable receipt verifier, so it fails closed with `AUTHORIZATION_RECEIPT_UNVERIFIABLE` before any `sbatch` call. Unknown-submit recovery remains implemented for when this verifier exists. | Disabled pending authorization-provider support |
+| `submit` | Rechecks staged bytes and selected partition policy, then verifies the pre-existing local USER_SUPPLIED authorization record and validation report against their exact digests, package/operation, case, input/dependency bytes, CP2K executable, backend and resource profile. It works without a TTY; missing, stale or mismatched evidence is blocked before remote access or `sbatch`. | Only with verified local receipt |
 | `status` | Synchronizes the existing BeiLong job record using the existing helper; checks scheduler and application evidence | Never |
 | `reconcile` | Searches only the exact opaque Slurm comment for the invocation; zero/multiple matches never trigger a new submission | Never |
-| `collect` | Retrieves only selected declared outputs after the application is verified successful; rechecks SHA-256 and refuses to overwrite different local files | Never |
+| `collect` | Retrieves only selected declared outputs after application success; rechecks remote and local SHA-256, refuses overwrites, retains the opaque output reference and returns a revalidated same-workstation `local_path` for each downloaded regular non-symlink file | Never |
 
 The `validate_input` implementation does not create a durable job record or a Slurm script. Its temporary directory is unique, mode 700 and constrained below the BeiLong `wcl/hpc/tmp` namespace. Cleanup targets only that exact directory. CP2K `--check` is an input syntax check; it is not a calculation or evidence of scientific convergence. See the [CP2K command-line documentation](https://doxygen.cp2k.org/df/d94/cp2k_8F_source.html).
 
@@ -181,7 +181,7 @@ The example configuration deliberately contains no guessed production values.
 
 ## Response envelope and states
 
-The full response schema is in `schemas/pipeline-hpc-call-1.0.0.response.schema.json`. The response contains the contract/backend identity, operation, invocation ID, typed state, interface/workflow revision, package/input digests, opaque prepared/job/job-record references, typed diagnostics and selected output descriptors. It never echoes SSH config, backend user/account/QoS, absolute local/remote paths, script contents or the raw job record.
+The full response schema is in `schemas/pipeline-hpc-call-1.0.0.response.schema.json`. The response contains the contract/backend identity, operation, invocation ID, typed state, interface/workflow revision, package/input digests, opaque prepared/job/job-record references, typed diagnostics and selected output descriptors. It never echoes SSH config, backend user/account/QoS, remote paths, script contents or the raw job record. The `collect` response is the deliberate exception for local handoff: it includes the same-workstation `local_path` of each already-downloaded output, after verifying that the path is a regular non-symlink file and that its bytes match the exact returned SHA-256. Treat that locator as private local process data; do not log or publish it.
 
 Supported states are:
 
@@ -212,7 +212,7 @@ Immediately before the one permitted `sbatch` call, the intent is persisted as `
 
 ### Output handoff
 
-`collect` verifies selected output bytes and stores digest metadata in the existing BeiLong job record. The response exposes the opaque `beilong-output:` reference and a safe `local_relative_path` basename relative to the primary input directory. It never returns an absolute workstation or cluster path. Pipeline resolves that basename against its already-known primary-input directory, rejects traversal/symlinks, and independently re-hashes the local bytes before registering an Artifact.
+`collect` preserves the opaque `beilong-output:` reference for stable backend identity and additionally returns `local_path` for each output that has been downloaded to the workstation. Before exposing the locator, the response builder rejects symlinks/non-files and recomputes the local bytes' SHA-256 and byte size against the stored receipt. Pipeline must independently open the returned local file, reject symlinks/non-regular files, recompute SHA-256, and only then register the Data_analysis Artifact. The absolute locator is intended only for the local parent/child process boundary; it must not be copied into logs, public diagnostics, commits or remote requests.
 
 ## Tests and acceptance
 
