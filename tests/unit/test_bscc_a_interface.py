@@ -25,6 +25,7 @@ class CallableInterfaceTests(unittest.TestCase):
         self.assertIsNone(authorization["submission_blocker"])
         self.assertEqual(authorization["verification"].split(":")[0], "AVAILABLE")
         self.assertIn("not cryptographically authenticated", authorization["identity_trust"])
+        self.assertIn("local_path", result["capabilities"]["side_effect_policy"]["collect"])
 
     def test_shared_request_preserves_existing_authorization_digest_and_receipt(self):
         receipt = {
