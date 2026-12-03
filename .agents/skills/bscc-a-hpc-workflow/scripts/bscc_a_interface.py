@@ -424,6 +424,7 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
             "authorization_ref": auth.get("authorization_ref"),
             "package_sha256": auth.get("package_sha256"),
             "calculation_operation": auth.get("calculation_operation"),
+            "receipt": auth.get("receipt"),
         }
     internal["package_sha256"] = shared.get("package_sha256")
     return internal
@@ -1309,6 +1310,7 @@ def response_for_record(record: dict[str, Any], path: Path | None = None, *, ope
             "artifact_id": item.get("artifact_id"), "sha256": item.get("sha256"),
             "format_id": item.get("format_id"), "role": item.get("role"),
             "uri": item.get("uri"), "size_bytes": item.get("size_bytes"),
+            "local_relative_path": item.get("local_relative_path"),
         })
     diagnostics = list(record.get("diagnostics", []))
     if state == "BLOCKED" and record.get("slurm", {}).get("state") == "COMPLETED":
@@ -1610,26 +1612,204 @@ def do_prepare(request: dict[str, Any], package: dict[str, Any]) -> dict[str, An
 
 
 def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> None:
-    """Fail closed until the existing Skill approval path has a verifiable receipt API."""
+    """Verify Pipeline's existing USER_SUPPLIED authorization record and exact case binding.
+
+    The record's actor field is explicitly a declared local identity, not a
+    cryptographically authenticated person. This verifier checks the existing
+    confirmation record, report integrity and exact package/case/resource
+    binding; it does not invent a second authorization mechanism.
+    """
     auth = request.get("execution_authorization")
     if not isinstance(auth, dict):
-        raise InterfaceError("EXECUTION_AUTHORIZATION_REQUIRED", "submit requires an authorization object bound to the exact package", EXIT_BLOCKED)
+        raise InterfaceError("EXECUTION_AUTHORIZATION_REQUIRED", "submit requires the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)
     ref = auth.get("authorization_ref")
     if not isinstance(ref, str) or not ref.strip():
-        raise InterfaceError("AUTHORIZATION_REFERENCE_REQUIRED", "authorization.authorization_ref must identify the existing user-approved execution authorization", EXIT_BLOCKED)
-    if auth.get("package_sha256") != package["package_sha256"]:
-        raise InterfaceError("AUTHORIZATION_PACKAGE_MISMATCH", "Authorization must bind the exact immutable package_sha256", EXIT_BLOCKED)
-    if auth.get("calculation_operation") != package["calculation_operation"]:
-        raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "Authorization must bind the exact calculation_operation", EXIT_BLOCKED)
-    # No callable verification hook exists in the current BeiLong Skill. A
-    # caller-provided string and an extra TTY phrase are not proof that the
-    # existing user authorization path approved this exact package. Never
-    # invent a second trust root: block every submit until that provider exists.
-    raise InterfaceError(
-        "AUTHORIZATION_RECEIPT_UNVERIFIABLE",
-        "The existing BeiLong Skill does not expose a machine-verifiable authorization receipt; callable submission remains disabled.",
-        EXIT_BLOCKED,
+        raise InterfaceError("AUTHORIZATION_REFERENCE_REQUIRED", "authorization_ref must identify the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)
+    if auth.get("package_sha256") != package.get("package_sha256"):
+        raise InterfaceError("AUTHORIZATION_PACKAGE_MISMATCH", "Authorization must bind the exact immutable parent package SHA-256", EXIT_BLOCKED)
+    if auth.get("calculation_operation") != package.get("calculation_operation"):
+        raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "Authorization must bind the exact calculation operation", EXIT_BLOCKED)
+
+    receipt = auth.get("receipt")
+    required = (
+        "source_kind", "package_path", "authorization_path", "validation_report_path",
+        "authorization_id", "authorization_digest", "validation_report_digest",
+        "package_digest", "runtime_config_sha256", "case_id", "deck_sha256",
+        "dependencies", "backend_id", "resource_profile",
     )
+    if not isinstance(receipt, dict) or any(not receipt.get(key) for key in required):
+        raise InterfaceError("AUTHORIZATION_RECEIPT_UNVERIFIABLE", "The existing Pipeline USER_SUPPLIED receipt context is incomplete; no submission was attempted.", EXIT_BLOCKED)
+    if receipt.get("source_kind") != "USER_SUPPLIED" or receipt.get("backend_id") != BACKEND_ID:
+        raise InterfaceError("AUTHORIZATION_SCOPE_MISMATCH", "Receipt source or backend does not match this BeiLong invocation", EXIT_BLOCKED)
+    if receipt.get("authorization_id") != ref or receipt.get("authorization_digest") != auth.get("authorization_digest"):
+        raise InterfaceError("AUTHORIZATION_REFERENCE_MISMATCH", "Receipt identity/digest differs from the submitted authorization reference", EXIT_BLOCKED)
+    if receipt.get("package_digest") != auth.get("package_sha256"):
+        raise InterfaceError("AUTHORIZATION_PARENT_PACKAGE_MISMATCH", "Receipt parent package digest differs from the authorization", EXIT_BLOCKED)
+    if receipt.get("resource_profile") != package.get("resource_profile_id"):
+        raise InterfaceError("AUTHORIZATION_RESOURCE_PROFILE_MISMATCH", "Receipt resource profile differs from the backend-local selected profile", EXIT_BLOCKED)
+    if not isinstance(receipt.get("dependencies"), list):
+        raise InterfaceError("AUTHORIZATION_DEPENDENCIES_INVALID", "Receipt dependencies must be a list", EXIT_BLOCKED)
+
+    package_root_raw = receipt.get("package_path")
+    if not isinstance(package_root_raw, str) or not package_root_raw.strip():
+        raise InterfaceError("AUTHORIZATION_PACKAGE_ROOT_INVALID", "Receipt package root is missing", EXIT_BLOCKED)
+    package_root_input = Path(package_root_raw).expanduser()
+    if package_root_input.is_symlink():
+        raise InterfaceError("AUTHORIZATION_PACKAGE_ROOT_INVALID", "Receipt package root must not be a symlink", EXIT_BLOCKED)
+    try:
+        package_root = package_root_input.resolve(strict=True)
+    except OSError as exc:
+        raise InterfaceError("AUTHORIZATION_PACKAGE_ROOT_INVALID", "Receipt package root is unavailable", EXIT_BLOCKED) from exc
+    if not package_root.is_dir():
+        raise InterfaceError("AUTHORIZATION_PACKAGE_ROOT_INVALID", "Receipt package root is not a directory", EXIT_BLOCKED)
+
+    def receipt_file(raw_path: Any, dirname: str, expected_name: str) -> Path:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise InterfaceError("AUTHORIZATION_RECEIPT_FILE_MISSING", "A required receipt evidence path is missing", EXIT_BLOCKED)
+        directory = package_root / dirname
+        if directory.is_symlink() or not directory.is_dir():
+            raise InterfaceError("AUTHORIZATION_RECEIPT_DIRECTORY_INVALID", "Receipt evidence directory is missing or symlinked", EXIT_BLOCKED)
+        supplied = Path(raw_path).expanduser()
+        if supplied.is_symlink():
+            raise InterfaceError("AUTHORIZATION_RECEIPT_FILE_INVALID", "Receipt evidence files must not be symlinks", EXIT_BLOCKED)
+        try:
+            resolved = supplied.resolve(strict=True)
+            resolved.relative_to(directory.resolve(strict=True))
+        except (OSError, ValueError) as exc:
+            raise InterfaceError("AUTHORIZATION_RECEIPT_FILE_INVALID", "Receipt evidence file must remain inside its immutable package evidence directory", EXIT_BLOCKED) from exc
+        if not resolved.is_file() or resolved.name != expected_name:
+            raise InterfaceError("AUTHORIZATION_RECEIPT_FILE_INVALID", "Receipt evidence filename or file type is invalid", EXIT_BLOCKED)
+        return resolved
+
+    auth_path = receipt_file(
+        receipt.get("authorization_path"), "authorizations", str(ref) + ".json",
+    )
+    report_digest = str(receipt.get("validation_report_digest") or "")
+    if not re.fullmatch(r"[0-9a-f]{64}", report_digest):
+        raise InterfaceError("AUTHORIZATION_REPORT_DIGEST_INVALID", "Validation report digest is invalid", EXIT_BLOCKED)
+    report_path = receipt_file(
+        receipt.get("validation_report_path"), "validation_reports", report_digest + ".json",
+    )
+    try:
+        authorization_record = json.loads(auth_path.read_text(encoding="utf-8"))
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise InterfaceError("AUTHORIZATION_RECEIPT_UNVERIFIABLE", "Unable to read the existing authorization/report evidence", EXIT_BLOCKED) from exc
+    if not isinstance(authorization_record, dict) or not isinstance(report, dict):
+        raise InterfaceError("AUTHORIZATION_RECEIPT_UNVERIFIABLE", "Authorization and validation evidence must be JSON objects", EXIT_BLOCKED)
+
+    record_digest = authorization_record.get("authorization_digest")
+    record_payload = dict(authorization_record)
+    record_payload.pop("authorization_digest", None)
+    if (
+        record_digest != receipt.get("authorization_digest")
+        or record_digest != sha256_bytes(canonical_json(record_payload))
+        or authorization_record.get("authorization_id") != ref
+        or authorization_record.get("source_kind") != "USER_SUPPLIED"
+        or authorization_record.get("confirmed_action") != "AUTHORIZE_EXECUTION_OF_EXACT_USER_SUPPLIED_PACKAGE"
+        or authorization_record.get("actor_trust") != "declared_local_interactive_identity_not_cryptographically_verified"
+    ):
+        raise InterfaceError("AUTHORIZATION_RECORD_INVALID", "Existing USER_SUPPLIED authorization record identity, digest or confirmation action is invalid", EXIT_BLOCKED)
+
+    report_payload = dict(report)
+    saved_report_digest = report_payload.pop("report_digest", None)
+    if (
+        saved_report_digest != report_digest
+        or saved_report_digest != sha256_bytes(canonical_json(report_payload))
+        or report.get("status") != "READY_FOR_USER_CONFIRMATION"
+        or report.get("package_digest") != receipt.get("package_digest")
+    ):
+        raise InterfaceError("AUTHORIZATION_VALIDATION_REPORT_INVALID", "The persisted validation report is stale, blocked or has an invalid digest", EXIT_BLOCKED)
+
+    binding = authorization_record.get("execution_binding")
+    if not isinstance(binding, dict):
+        raise InterfaceError("AUTHORIZATION_BINDING_INVALID", "Authorization record has no execution binding", EXIT_BLOCKED)
+    if (
+        authorization_record.get("binding_digest") != sha256_bytes(canonical_json(binding))
+        or binding.get("package_digest") != receipt.get("package_digest")
+        or binding.get("validation_report_digest") != report_digest
+        or binding.get("runtime_config_sha256") != receipt.get("runtime_config_sha256")
+        or binding.get("backend") != BACKEND_ID
+        or report.get("execution_target", {}).get("backend") != BACKEND_ID
+        or binding.get("resources") != report.get("execution_target", {}).get("resources")
+        or str((binding.get("resources") or {}).get("profile") or "") != str(receipt.get("resource_profile"))
+        or binding.get("cp2k_version") != report.get("target_cp2k_version")
+    ):
+        raise InterfaceError("AUTHORIZATION_BINDING_MISMATCH", "Authorization is not bound to this backend, resource profile, runtime and validation report", EXIT_BLOCKED)
+
+    cases = report.get("cases")
+    if not isinstance(cases, list) or not cases:
+        raise InterfaceError("AUTHORIZATION_CASES_MISSING", "Validation report contains no confirmed calculation cases", EXIT_BLOCKED)
+    expected_cases = []
+    for item in cases:
+        if not isinstance(item, dict):
+            raise InterfaceError("AUTHORIZATION_CASE_INVALID", "Validation report case entry is invalid", EXIT_BLOCKED)
+        expected_cases.append({
+            "case_id": str(item.get("case_id") or ""),
+            "deck_sha256": str(item.get("deck_sha256") or ""),
+            "dependency_sha256": sorted(str(dep.get("sha256") or "") for dep in item.get("dependencies", []) if isinstance(dep, dict)),
+        })
+    if binding.get("cases") != expected_cases:
+        raise InterfaceError("AUTHORIZATION_CASE_BINDING_MISMATCH", "Authorization case/dependency binding differs from the validated report", EXIT_BLOCKED)
+
+    case_id = str(receipt.get("case_id"))
+    selected = next((item for item in cases if str(item.get("case_id") or "") == case_id), None)
+    if not selected or selected.get("deck_sha256") != receipt.get("deck_sha256"):
+        raise InterfaceError("AUTHORIZATION_CASE_MISMATCH", "Selected task is not the exact validated case/deck", EXIT_BLOCKED)
+    if selected.get("workflow_operation") != package.get("calculation_operation"):
+        raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "Selected case operation differs from the backend package operation", EXIT_BLOCKED)
+    expected_run_type = {
+        "cp2k.geo_opt": "GEO_OPT",
+        "cp2k.energy": "ENERGY",
+    }.get(str(package.get("calculation_operation")))
+    if not expected_run_type or str(selected.get("run_type") or "").upper() != expected_run_type:
+        raise InterfaceError("AUTHORIZATION_RUN_TYPE_MISMATCH", "Selected deck run type is not authorized for this calculation operation", EXIT_BLOCKED)
+
+    case_dependencies = selected.get("dependencies") or []
+    if not isinstance(case_dependencies, list):
+        raise InterfaceError("AUTHORIZATION_DEPENDENCIES_INVALID", "Validated case dependency closure is invalid", EXIT_BLOCKED)
+    expected_dependency_pairs = sorted(
+        (str(item.get("path") or ""), str(item.get("sha256") or ""))
+        for item in case_dependencies if isinstance(item, dict)
+    )
+    receipt_dependency_pairs = sorted(
+        (str(item.get("path") or ""), str(item.get("sha256") or ""))
+        for item in receipt.get("dependencies", []) if isinstance(item, dict)
+    )
+    if receipt_dependency_pairs != expected_dependency_pairs:
+        raise InterfaceError("AUTHORIZATION_DEPENDENCIES_MISMATCH", "Receipt dependency closure differs from the confirmed validation report", EXIT_BLOCKED)
+
+    files = package.get("files") or []
+    primary_rows = [item for item in files if item.get("role") == "primary_input"]
+    if len(primary_rows) != 1 or primary_rows[0].get("sha256") != receipt.get("deck_sha256"):
+        raise InterfaceError("AUTHORIZATION_DECK_BYTES_MISMATCH", "Submitted primary input is not the confirmed deck", EXIT_BLOCKED)
+    actual_dependencies = []
+    for item in files:
+        if item.get("role") in {"primary_input", "batch_script"}:
+            continue
+        local_path = Path(str(item.get("local_path") or ""))
+        if local_path.is_symlink() or not local_path.is_file() or sha256_file(local_path) != item.get("sha256"):
+            raise InterfaceError("AUTHORIZATION_DEPENDENCY_BYTES_MISMATCH", "Submitted dependency bytes changed after package validation", EXIT_BLOCKED)
+        actual_dependencies.append((str(item.get("role") or ""), str(item.get("sha256") or "")))
+    if sorted(actual_dependencies) != sorted(receipt_dependency_pairs):
+        raise InterfaceError("AUTHORIZATION_DEPENDENCY_BYTES_MISMATCH", "Submitted dependency files do not match the confirmed case closure", EXIT_BLOCKED)
+    primary_path = Path(str(primary_rows[0].get("local_path") or ""))
+    if primary_path.is_symlink() or not primary_path.is_file() or sha256_file(primary_path) != receipt.get("deck_sha256"):
+        raise InterfaceError("AUTHORIZATION_DECK_BYTES_MISMATCH", "Submitted deck bytes changed after package validation", EXIT_BLOCKED)
+
+    executable_identities = {
+        (str(item.get("linter", {}).get("cp2k_executable_path") or ""),
+         str(item.get("linter", {}).get("cp2k_executable_sha256") or "").lower())
+        for item in cases
+    }
+    expected_executable = next(iter(executable_identities)) if len(executable_identities) == 1 else None
+    if (
+        not expected_executable
+        or not expected_executable[0]
+        or not re.fullmatch(r"[0-9a-f]{64}", expected_executable[1])
+        or binding.get("cp2k_executable") != {"path": expected_executable[0], "sha256": expected_executable[1]}
+    ):
+        raise InterfaceError("AUTHORIZATION_EXECUTABLE_MISMATCH", "Confirmed CP2K executable identity is incomplete or inconsistent", EXIT_BLOCKED)
 
 
 def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any]:
@@ -2012,6 +2192,7 @@ def do_collect(request: dict[str, Any]) -> dict[str, Any]:
             "artifact_id": item["artifact_id"], "format_id": item["format_id"], "role": item["role"],
             "sha256": digest, "size_bytes": target.stat().st_size,
             "uri": opaque_reference("beilong-output", f"{record['job_id']}|{item['artifact_id']}|{digest}"),
+            "local_relative_path": target.relative_to(destination).as_posix(),
             "local_path": str(target),
         })
     # Persist digest metadata using the existing BeiLong record API, then keep
@@ -2027,7 +2208,7 @@ def do_collect(request: dict[str, Any]) -> dict[str, Any]:
         RECORD.update(update_args)
     latest = RECORD.load(path)
     latest.setdefault("interface", {})["collected_outputs"] = [
-        {k: x[k] for k in ("artifact_id", "format_id", "role", "sha256", "size_bytes", "uri")} for x in collected
+        {k: x[k] for k in ("artifact_id", "format_id", "role", "sha256", "size_bytes", "uri", "local_relative_path")} for x in collected
     ]
     RECORD.save(path, latest)
     return response_for_record(latest, path)
