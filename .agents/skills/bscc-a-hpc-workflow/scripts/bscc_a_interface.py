@@ -2066,6 +2066,13 @@ def main(argv: list[str] | None = None) -> int:
             raise InterfaceError("OPERATION_MISMATCH", "CLI operation must match request.operation", EXIT_INVALID)
         result = execute(req)
         emit(result)
+        state = str(result.get("state") or "").upper()
+        if state == "SUBMISSION_UNKNOWN":
+            return EXIT_UNKNOWN
+        if state in {"BLOCKED", "UNAVAILABLE"}:
+            return EXIT_BLOCKED
+        if state == "FAILED":
+            return EXIT_REMOTE
         return EXIT_OK
     except InterfaceError as exc:
         stderr(f"{exc.code}: {redact_message(str(exc))}")
