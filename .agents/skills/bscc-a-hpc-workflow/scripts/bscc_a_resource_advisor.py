@@ -43,7 +43,10 @@ def matching_records(root, software, module, workload):
         if r.get("workload_class") != workload: continue
         if s.get("state") != "COMPLETED" or s.get("exit_code") not in {"0:0","0"}: continue
         out.append(r)
-    return sorted(out, key=lambda r: r.get("created_at_utc",""))
+    def record_order(record):
+        job_id = str(record.get("job_id", ""))
+        return (0, int(job_id)) if job_id.isdigit() else (1, job_id)
+    return sorted(out, key=record_order)
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
