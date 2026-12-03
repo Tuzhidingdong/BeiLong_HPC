@@ -456,6 +456,27 @@ The offending line contained confidential coordinates
             api.ssh_defaults({"connection": {"alias": "bscc-a", "ssh_config": "no"}})
         self.assertEqual(error.exception.code, "CONNECTION_OVERRIDE_DENIED")
 
+    def test_response_normalizes_mapping_diagnostics_to_schema_objects(self):
+        payload = api.response(
+            "BLOCKED", code="INPUT_DIGEST_MISMATCH", message="Input digest mismatch",
+            diagnostics={"expected": "a" * 64, "actual": "b" * 64, "local_path": "/public1/home/sc50837/wcl/private/file"},
+        )
+        self.assertTrue(payload["diagnostics"])
+        for item in payload["diagnostics"]:
+            self.assertIsInstance(item, dict)
+            self.assertIn("code", item)
+            self.assertIn("message", item)
+        serialized = json.dumps(payload)
+        self.assertNotIn("/public1/home", serialized)
+        self.assertNotIn("local_path", serialized)
+
+    def test_response_normalizes_record_diagnostics_without_message(self):
+        payload = api.response(
+            "BLOCKED", diagnostics=[{"code": "MULTIPLE_MATCHES", "matches": ["123", "456"]}]
+        )
+        self.assertEqual(payload["diagnostics"][0]["code"], "MULTIPLE_MATCHES")
+        self.assertIn("message", payload["diagnostics"][0])
+
     def test_public_response_redacts_private_paths_and_backend_username(self):
         safe = api.response("FAILED", code="TEST", message="failed at /public1/home/sc50837/wcl/private/file")
         serialized = json.dumps(safe)
