@@ -46,14 +46,14 @@ A nonzero exit is still accompanied by one structured JSON response, except when
 |---|---|---:|
 | `capabilities` | Reports interface/workflow revision, supported operations and authorization limitations | Never |
 | `preflight` | Read-only workstation/SSH identity and fixed BSCC-A workspace check; does not create records or transfer files | Never |
-| `validate_input` | Hash-checks the exact local CP2K deck and dependency manifest, stages them into a private disposable directory, loads the configured CP2K module, captures `--version`, executable SHA-256 and `--check -i` result, then removes that disposable directory | Never |
+| `validate_input` | Hash-checks the exact local CP2K deck and dependency manifest, stages them into a private disposable directory, loads the configured CP2K module, captures `--version`, executable SHA-256 and `--check -i` result, then confirms the disposable directory was removed; cleanup failure blocks validation | Never |
 | `prepare` | Validates immutable package and current partition policy; renders the Slurm script from the BeiLong-local profile; stages only listed inputs, dependencies and generated script with SHA-256 verification; writes a preparation intent into the existing job-record directory | Never |
 | `submit` | Rechecks staged bytes and selected partition policy, then verifies the pre-existing local USER_SUPPLIED authorization record and validation report against their exact digests, package/operation, case, input/dependency bytes, CP2K executable, backend and resource profile. It works without a TTY; missing, stale or mismatched evidence is blocked before remote access or `sbatch`. | Only with verified local receipt |
 | `status` | Synchronizes the existing BeiLong job record using the existing helper; checks scheduler and application evidence | Never |
 | `reconcile` | Searches only the exact opaque Slurm comment for the invocation; zero/multiple matches never trigger a new submission | Never |
 | `collect` | Retrieves only selected declared outputs after application success; rechecks remote and local SHA-256, refuses overwrites, retains the opaque output reference and returns a revalidated same-workstation `local_path` for each downloaded regular non-symlink file | Never |
 
-The `validate_input` implementation does not create a durable job record or a Slurm script. Its temporary directory is unique, mode 700 and constrained below the BeiLong `wcl/hpc/tmp` namespace. Cleanup targets only that exact directory. CP2K `--check` is an input syntax check; it is not a calculation or evidence of scientific convergence. See the [CP2K command-line documentation](https://doxygen.cp2k.org/df/d94/cp2k_8F_source.html).
+The `validate_input` implementation does not create a durable job record or a Slurm script. Its temporary directory is unique, mode 700 and constrained below the BeiLong temporary-workspace namespace. Cleanup targets only that exact directory and must confirm that it no longer exists; cleanup failure returns a typed failure instead of a `VALIDATED` receipt. CP2K `--check` is an input syntax check; it is not a calculation or evidence of scientific convergence. See the [CP2K command-line documentation](https://doxygen.cp2k.org/df/d94/cp2k_8F_source.html).
 
 
 ### Parent-process example
