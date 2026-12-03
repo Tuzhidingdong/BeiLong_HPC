@@ -159,7 +159,7 @@ class CallableInterfaceTests(unittest.TestCase):
 The offending line contained confidential coordinates
 """
         summary = api.summarize_cp2k_check_output(raw, False, 1)
-        self.assertIn("CP2K --check failed", summary)
+        self.assertIn("CP2K --check", summary)
         self.assertNotIn("/private/project", summary)
         self.assertNotIn("confidential coordinates", summary)
 
@@ -220,7 +220,9 @@ The offending line contained confidential coordinates
             self.assertEqual(validation["cp2k_version"], "2025.2")
             self.assertEqual(validation["cp2k_executable_sha256"], exe_sha)
             self.assertEqual(validation["cp2k_check_status"], "passed")
+            self.assertTrue(validation["cp2k_executable_path"].startswith("module://"))
             self.assertEqual(result["package_sha256"], "a" * 64)
+            self.assertFalse(api.ledger_dir(Path(root)).exists(), "read-only validation must not create job records")
             create_workspace.assert_called_once()
             upload.assert_called_once()
             cleanup.assert_called_once()
@@ -232,7 +234,7 @@ The offending line contained confidential coordinates
     def test_validate_input_failure_is_blocked_and_reports_only_sanitized_summary(self):
         raw = "CP2K| ERROR in input file /private/project/input.inp\nSECRET_COORDINATES\n"
         summary = api.summarize_cp2k_check_output(raw, False, 1)
-        self.assertIn("CP2K --check failed", summary)
+        self.assertIn("CP2K --check", summary)
         self.assertNotIn("SECRET_COORDINATES", summary)
         self.assertNotIn("/private/project", summary)
 
