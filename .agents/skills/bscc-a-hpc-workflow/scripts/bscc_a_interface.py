@@ -547,49 +547,67 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
         raise InterfaceError("PRIMARY_INPUT_AMBIGUOUS", "Exactly one primary CP2K input must be identified by role or unique .inp file", EXIT_INVALID)
     primary = primary_rows[0]
 
-    resources = validate_resources(package.get("resource_profile"))
-    for field in ("software", "module", "executable", "launch_command_template"):
-        value = resources.get(field)
-        if not isinstance(value, str) or not value.strip() or any(c in value for c in "\r\n\x00"):
-            raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", f"Local resource profile must define a safe single-line {field}", EXIT_BLOCKED)
-        resources[field] = value.strip()
-    if resources["software"].lower() != "cp2k" and not str(package.get("calculation_operation", "")).startswith("cp2k."):
-        raise InterfaceError("SOFTWARE_PROFILE_MISMATCH", "This callable version currently supports the CP2K workflow only", EXIT_BLOCKED)
+    operation = request.get("operation")
+    is_validate_input = operation == "validate_input"
+    if is_validate_input:
+        resources = dict(package.get("resource_profile") or {})
+        for field in ("software", "module", "executable", "expected_cp2k_version"):
+            value = resources.get(field)
+            if not isinstance(value, str) or not value.strip() or any(c in value for c in "\r\n\x00"):
+                raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", f"Local validation profile must define a safe single-line {field}", EXIT_BLOCKED)
+            resources[field] = value.strip()
+        if resources["software"].lower() != "cp2k":
+            raise InterfaceError("SOFTWARE_PROFILE_MISMATCH", "validate_input currently supports CP2K only", EXIT_BLOCKED)
+        if package.get("calculation_operation") != "cp2k.validate_input":
+            raise InterfaceError("VALIDATION_OPERATION_MISMATCH", "validate_input requires calculation_operation=cp2k.validate_input", EXIT_INVALID)
+    else:
+        resources = validate_resources(package.get("resource_profile"))
+        for field in ("software", "module", "executable", "launch_command_template"):
+            value = resources.get(field)
+            if not isinstance(value, str) or not value.strip() or any(c in value for c in "\r\n\x00"):
+                raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", f"Local resource profile must define a safe single-line {field}", EXIT_BLOCKED)
+            resources[field] = value.strip()
+        if resources["software"].lower() != "cp2k":
+            raise InterfaceError("SOFTWARE_PROFILE_MISMATCH", "This callable version currently supports the CP2K workflow only", EXIT_BLOCKED)
     if not isinstance(package.get("calculation_operation"), str) or not package["calculation_operation"].strip():
         raise InterfaceError("CALCULATION_OPERATION_REQUIRED", "package.calculation_operation is required", EXIT_INVALID)
     if package.get("purpose", "production") not in {"smoke", "production", "benchmark"}:
         raise InterfaceError("INVALID_PURPOSE", "purpose must be smoke, production or benchmark", EXIT_INVALID)
 
-    app = package.get("application_check")
-    if not isinstance(app, dict):
-        raise InterfaceError("APPLICATION_CHECK_NOT_CONFIGURED", "The local resource profile must define application_check", EXIT_BLOCKED)
-    stdout_rel = validate_relpath(app.get("stdout"), "application_check.stdout")
-    marker = app.get("success_marker")
-    if not isinstance(marker, str) or not marker.strip() or any(c in marker for c in "\r\n\x00"):
-        raise InterfaceError("SUCCESS_MARKER_REQUIRED", "The local resource profile must define application_check.success_marker", EXIT_BLOCKED)
-    expected_outputs = app.get("expected_outputs", [])
-    if not isinstance(expected_outputs, list):
-        raise InterfaceError("INVALID_EXPECTED_OUTPUTS", "application_check.expected_outputs must be an array", EXIT_INVALID)
-    app_check = {
-        "stdout": stdout_rel, "success_marker": marker.strip(),
-        "expected_outputs": [validate_relpath(x, "application_check.expected_outputs[]") for x in expected_outputs],
-    }
+    if is_validate_input:
+        app_check = None
+        selected_norm = []
+    else:
+        app = package.get("application_check")
+        if not isinstance(app, dict):
+            raise InterfaceError("APPLICATION_CHECK_NOT_CONFIGURED", "The local resource profile must define application_check", EXIT_BLOCKED)
+        stdout_rel = validate_relpath(app.get("stdout"), "application_check.stdout")
+        marker = app.get("success_marker")
+        if not isinstance(marker, str) or not marker.strip() or any(c in marker for c in "\r\n\x00"):
+            raise InterfaceError("SUCCESS_MARKER_REQUIRED", "The local resource profile must define application_check.success_marker", EXIT_BLOCKED)
+        expected_outputs = app.get("expected_outputs", [])
+        if not isinstance(expected_outputs, list):
+            raise InterfaceError("INVALID_EXPECTED_OUTPUTS", "application_check.expected_outputs must be an array", EXIT_INVALID)
+        app_check = {
+            "stdout": stdout_rel, "success_marker": marker.strip(),
+            "expected_outputs": [validate_relpath(x, "application_check.expected_outputs[]") for x in expected_outputs],
+        }
 
-    selected = package.get("selected_outputs", [])
-    if not isinstance(selected, list):
-        raise InterfaceError("INVALID_SELECTED_OUTPUTS", "selected outputs must be an array", EXIT_INVALID)
-    seen_ids, seen_paths, selected_norm = set(), set(), []
-    for item in selected:
-        if not isinstance(item, dict):
-            raise InterfaceError("INVALID_SELECTED_OUTPUT", "Selected output entries must be objects", EXIT_INVALID)
-        artifact_id, format_id, role = item.get("artifact_id"), item.get("format_id"), item.get("role")
-        remote = validate_relpath(item.get("remote_path"), "selected_outputs.remote_path")
-        if not all(isinstance(x, str) and x.strip() for x in (artifact_id, format_id, role)):
-            raise InterfaceError("OUTPUT_METADATA_REQUIRED", "Selected outputs require artifact_id, format_id and role", EXIT_INVALID)
-        if artifact_id in seen_ids or remote in seen_paths:
-            raise InterfaceError("DUPLICATE_SELECTED_OUTPUT", "Selected output IDs and paths must be unique", EXIT_INVALID)
-        seen_ids.add(artifact_id); seen_paths.add(remote)
-        selected_norm.append({"artifact_id": artifact_id, "format_id": format_id, "role": role, "remote_path": remote})
+        selected = package.get("selected_outputs", [])
+        if not isinstance(selected, list):
+            raise InterfaceError("INVALID_SELECTED_OUTPUTS", "selected outputs must be an array", EXIT_INVALID)
+        seen_ids, seen_paths, selected_norm = set(), set(), []
+        for item in selected:
+            if not isinstance(item, dict):
+                raise InterfaceError("INVALID_SELECTED_OUTPUT", "Selected output entries must be objects", EXIT_INVALID)
+            artifact_id, format_id, role = item.get("artifact_id"), item.get("format_id"), item.get("role")
+            remote = validate_relpath(item.get("remote_path"), "selected_outputs.remote_path")
+            if not all(isinstance(x, str) and x.strip() for x in (artifact_id, format_id, role)):
+                raise InterfaceError("OUTPUT_METADATA_REQUIRED", "Selected outputs require artifact_id, format_id and role", EXIT_INVALID)
+            if artifact_id in seen_ids or remote in seen_paths:
+                raise InterfaceError("DUPLICATE_SELECTED_OUTPUT", "Selected output IDs and paths must be unique", EXIT_INVALID)
+            seen_ids.add(artifact_id); seen_paths.add(remote)
+            selected_norm.append({"artifact_id": artifact_id, "format_id": format_id, "role": role, "remote_path": remote})
 
     package_id = package.get("package_id")
     if not isinstance(package_id, str) or not package_id.strip() or not SAFE_ID_RE.fullmatch(package_id.strip()):
@@ -614,6 +632,7 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
         "resource_profile": resources,
         "application_check": app_check,
         "selected_outputs": selected_norm,
+        "expected_cp2k_version": resources.get("expected_cp2k_version"),
         "_file_by_remote": by_remote,
     }
     backend_manifest = {
