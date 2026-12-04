@@ -2280,7 +2280,7 @@ def remote_output_digest(
     )
     result = remote_command(config, ssh_exe, cmd)
     raw = require_remote_success(result, f"Verify selected remote output {relative}")
-    match = re.fullmatch(r"([0-9a-fA-F]{64})\\t([^\\r\\n]+)", raw.strip())
+    match = re.fullmatch(r"([0-9a-fA-F]{64})\t([^\r\n]+)", raw.strip())
     if not match:
         raise InterfaceError("REMOTE_CHECKSUM_INVALID", f"Unable to parse selected output checksum/path: {relative}", EXIT_REMOTE)
     selected_relative = validate_relpath(match.group(2), "remote_selected_output_path")
