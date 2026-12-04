@@ -277,6 +277,59 @@ class CallableInterfaceTests(unittest.TestCase):
         self.assertIn("#SBATCH --time=12:00:00", script)
         api.validate_batch_script(script, resources)
 
+    def test_explicit_finite_time_keeps_live_partition_limit_check(self):
+        package = self._sample_execution_package()
+        package["resource_profile"] = api.validate_resources(package["resource_profile"])
+        at_limit = type(
+            "Completed",
+            (),
+            {"returncode": 0, "stdout": "amd_256|up|12:00:00|2|128\\n", "stderr": ""},
+        )()
+        with mock.patch.object(api, "remote_command", return_value=at_limit):
+            result = api.remote_preflight(package, "ssh-config", "ssh.exe")
+        self.assertEqual(result["partition"]["time_limit"], "12:00:00")
+
+        below_request = type(
+            "Completed",
+            (),
+            {"returncode": 0, "stdout": "amd_256|up|11:59:59|2|128\\n", "stderr": ""},
+        )()
+        with mock.patch.object(api, "remote_command", return_value=below_request):
+            with self.assertRaises(api.InterfaceError) as error:
+                api.remote_preflight(package, "ssh-config", "ssh.exe")
+        self.assertEqual(error.exception.code, "PARTITION_TIME_LIMIT_EXCEEDED")
+
+    def test_job_record_create_accepts_unlimited_and_omitted_time(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            deck = root / "input.inp"
+            script = root / "job.slurm"
+            deck.write_text("&GLOBAL\\n&END GLOBAL\\n", encoding="utf-8")
+            script.write_text("#!/bin/bash\\n", encoding="utf-8")
+
+            cases = (
+                ("91001", [], "UNLIMITED"),
+                ("91002", ["--time", "UNLIMITED"], "UNLIMITED"),
+                ("91003", ["--time", "01:00:00"], "01:00:00"),
+            )
+            for job_id, time_args, expected in cases:
+                argv = [
+                    "bscc_a_job_record.py", "create",
+                    "--project-root", str(root),
+                    "--job-id", job_id,
+                    "--software", "cp2k",
+                    "--module", "cp2k/2025.2",
+                    "--primary-input", str(deck),
+                    "--script", str(script),
+                    "--remote-dir", "/private/jobs/opaque",
+                    "--mem", "120G",
+                    *time_args,
+                ]
+                with mock.patch.object(api.RECORD.sys, "argv", argv), mock.patch("builtins.print"):
+                    self.assertEqual(api.RECORD.main(), 0)
+                record = api.RECORD.load(api.RECORD.target_path(root, job_id))
+                self.assertEqual(record["slurm"]["time_limit"], expected)
+
     def test_backend_renders_privacy_safe_slurm_script_from_local_profile(self):
         script = api.render_batch_script(self._sample_execution_package())
         self.assertIn("#SBATCH --job-name=wcl", script)
