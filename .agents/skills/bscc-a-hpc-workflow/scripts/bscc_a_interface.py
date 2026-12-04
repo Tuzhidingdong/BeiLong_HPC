@@ -2233,23 +2233,60 @@ def do_reconcile(request: dict[str, Any], package: dict[str, Any] | None = None)
         return response_for_record(job_record, job_path)
 
 
-def remote_output_digest(job_dir: str, relative: str, config: str, ssh_exe: str) -> str:
-    remote = safe_remote_join(job_dir, relative)
-    q = shlex.quote(remote)
+def remote_output_digest(
+    job_dir: str,
+    relative: str,
+    config: str,
+    ssh_exe: str,
+    *,
+    fallback_relative: str | None = None,
+) -> tuple[str, str]:
+    """Hash a selected output, preferring its configured path then a safe deck-parent fallback.
+
+    The remote shell resolves the job directory once, chooses only validated
+    relative candidates, rejects symlink/non-canonical components with an exact
+    realpath comparison, and proves the final regular file remains below job_dir.
+    """
+    candidates = [validate_relpath(relative, "selected_outputs[].backend_remote_path")]
+    if fallback_relative:
+        fallback = validate_relpath(
+            fallback_relative, "selected_outputs[].fallback_backend_remote_path"
+        )
+        if fallback not in candidates:
+            candidates.append(fallback)
+
     rootq = shlex.quote(job_dir)
+    branches = []
+    for index, candidate in enumerate(candidates):
+        relative_q = shlex.quote(candidate)
+        keyword = "if" if index == 0 else "elif"
+        branches.append(
+            f"{keyword} test -e \"$root\"/{relative_q} || "
+            f"test -L \"$root\"/{relative_q}; then "
+            f"candidate=\"$root\"/{relative_q}; selected={relative_q};"
+        )
     cmd = (
         "set -eu; "
-        f"p=$(realpath -e {q}); "
         f"root=$(realpath -e {rootq}); "
-        "case \"$p\" in \"$root/\"*) ;; *) echo 'path escapes job directory' >&2; exit 45;; esac; "
-        "test -f \"$p\"; sha256sum -- \"$p\""
+        "candidate=''; selected=''; "
+        + " ".join(branches)
+        + " else echo 'selected output is missing' >&2; exit 44; fi; "
+        "resolved=$(realpath -e \"$candidate\"); "
+        "test \"$resolved\" = \"$candidate\" || { echo 'selected output traverses a symlink or non-canonical path' >&2; exit 45; }; "
+        "case \"$resolved\" in \"$root/\"*) ;; *) echo 'path escapes job directory' >&2; exit 45;; esac; "
+        "test -f \"$resolved\"; "
+        "line=$(sha256sum -- \"$resolved\"); digest=${line%% *}; "
+        "printf '%s\\t%s\\n' \"$digest\" \"$selected\""
     )
     result = remote_command(config, ssh_exe, cmd)
     raw = require_remote_success(result, f"Verify selected remote output {relative}")
-    match = re.match(r"^([0-9a-fA-F]{64})\s+", raw)
+    match = re.fullmatch(r"([0-9a-fA-F]{64})\\t([^\\r\\n]+)", raw.strip())
     if not match:
-        raise InterfaceError("REMOTE_CHECKSUM_INVALID", f"Unable to parse selected output checksum: {relative}", EXIT_REMOTE)
-    return match.group(1).lower()
+        raise InterfaceError("REMOTE_CHECKSUM_INVALID", f"Unable to parse selected output checksum/path: {relative}", EXIT_REMOTE)
+    selected_relative = validate_relpath(match.group(2), "remote_selected_output_path")
+    if selected_relative not in candidates:
+        raise InterfaceError("REMOTE_CHECKSUM_INVALID", "Remote output verification returned an unrequested path", EXIT_REMOTE)
+    return match.group(1).lower(), selected_relative
 
 
 def remote_standard_log_digest(job_id: str, suffix: str, config: str, ssh_exe: str) -> str:
@@ -2299,7 +2336,28 @@ def do_collect(request: dict[str, Any]) -> dict[str, Any]:
             rel = None
         else:
             rel = validate_relpath(item["remote_path"], "selected_outputs[].backend_remote_path")
-            digest = remote_output_digest(job_dir, rel, config, ssh_exe)
+            primary_input = next(
+                (
+                    row for row in (interface.get("files") or [])
+                    if isinstance(row, dict) and row.get("role") == "primary_input"
+                ),
+                None,
+            )
+            fallback_rel = None
+            if primary_input is not None:
+                primary_remote = validate_relpath(
+                    str(primary_input.get("remote_path") or ""),
+                    "interface.files[].primary_input.remote_path",
+                )
+                deck_parent = PurePosixPath(primary_remote).parent.as_posix()
+                if deck_parent != ".":
+                    fallback_rel = validate_relpath(
+                        (PurePosixPath(deck_parent) / rel).as_posix(),
+                        "selected_outputs[].fallback_backend_remote_path",
+                    )
+            digest, rel = remote_output_digest(
+                job_dir, rel, config, ssh_exe, fallback_relative=fallback_rel,
+            )
             name = PurePosixPath(rel).name
         target = destination / name
         already_present = False
