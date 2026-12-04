@@ -2406,6 +2406,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("operation", choices=("capabilities", "preflight", "prepare", "validate_input", "submit", "status", "reconcile", "collect"))
     parser.add_argument("--request", required=False, help="Path to one versioned JSON request file, or '-' for stdin")
     args = parser.parse_args(argv)
+    req = None
     try:
         if args.operation == "capabilities" and not args.request:
             emit(operation_capabilities())
@@ -2429,13 +2430,15 @@ def main(argv: list[str] | None = None) -> int:
         stderr(f"{exc.code}: {redact_message(str(exc))}")
         payload = response(
             "SUBMISSION_UNKNOWN" if exc.exit_code == EXIT_UNKNOWN else ("BLOCKED" if exc.exit_code in {EXIT_BLOCKED, EXIT_INVALID} else "FAILED"),
-            operation=args.operation, code=exc.code, message=str(exc), diagnostics=exc.details,
+            operation=args.operation, invocation_id=(req.get("invocation_id") if isinstance(req, dict) else None),
+            code=exc.code, message=str(exc), diagnostics=exc.details,
         )
         emit(payload)
         return exc.exit_code
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
         stderr(f"INTERNAL_ERROR: {redact_message(str(exc))}")
-        emit(response("FAILED", operation=args.operation, code="INTERNAL_ERROR", message=str(exc)))
+        emit(response("FAILED", operation=args.operation, invocation_id=(req.get("invocation_id") if isinstance(req, dict) else None),
+                      code="INTERNAL_ERROR", message=str(exc)))
         return EXIT_FAILED
 
 
