@@ -690,6 +690,12 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
         "package_id": package_id.strip(),
         "claimed_package_sha256": claimed.lower(),
         "package_sha256": computed,
+        # The authorization receipt is bound to the user-confirmed source
+        # package, while the backend derives a separate execution-package
+        # digest from this case's deck/dependencies.  Preserve that binding
+        # through normalization so submit can prove it is executing the exact
+        # authorized parent rather than an unrelated transformed package.
+        "parent_package_sha256": package.get("parent_package_sha256"),
         "resource_profile_id": package.get("resource_profile_id"),
         "backend_profile_sha256": package.get("backend_profile_sha256"),
         "project_root": str(project_root),
