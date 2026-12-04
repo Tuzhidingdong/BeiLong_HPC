@@ -40,6 +40,13 @@ JOB_ID_RE = re.compile(r"^[0-9]+(?:_[0-9]+)?$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 SLURM_JOB_RE = re.compile(r"^([0-9]+)(?:;[A-Za-z0-9_.-]+)?$")
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$")
+# Pipeline-standard scheduler-log roles.  The local profile does not need to
+# repeat these backend-owned log paths; collect resolves them from the private
+# BeiLong log directory and verifies their bytes with the normal SHA-256 path.
+STANDARD_LOG_OUTPUTS = {
+    "slurm_stdout": ("text", "log", "slurm-%j.out", "out"),
+    "slurm_stderr": ("text", "log", "slurm-%j.err", "err"),
+}
 
 EXIT_OK = 0
 EXIT_INVALID = 2
@@ -416,6 +423,9 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
         selected = []
         for output_id in requested:
             spec = output_profiles.get(output_id)
+            if not isinstance(spec, dict) and output_id in STANDARD_LOG_OUTPUTS:
+                format_id, role, path, _suffix = STANDARD_LOG_OUTPUTS[output_id]
+                spec = {"format_id": format_id, "role": role, "path": path}
             if not isinstance(spec, dict):
                 raise InterfaceError("OUTPUT_PROFILE_NOT_CONFIGURED", f"Requested output {output_id!r} is not defined in the local BeiLong resource profile", EXIT_BLOCKED)
             selected.append({
@@ -680,6 +690,12 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
         "package_id": package_id.strip(),
         "claimed_package_sha256": claimed.lower(),
         "package_sha256": computed,
+        # The authorization receipt is bound to the user-confirmed source
+        # package, while the backend derives a separate execution-package
+        # digest from this case's deck/dependencies.  Preserve that binding
+        # through normalization so submit can prove it is executing the exact
+        # authorized parent rather than an unrelated transformed package.
+        "parent_package_sha256": package.get("parent_package_sha256"),
         "resource_profile_id": package.get("resource_profile_id"),
         "backend_profile_sha256": package.get("backend_profile_sha256"),
         "project_root": str(project_root),
@@ -806,7 +822,7 @@ def render_batch_script(package: dict[str, Any]) -> str:
         raise InterfaceError("LAUNCH_TEMPLATE_PLACEHOLDER_MISSING", "Local launch template must use {executable}, {input}, and {stdout}", EXIT_BLOCKED)
     primary = PurePosixPath(package["primary_input"])
     input_name = shlex.quote(primary.name)
-    stdout_expr = '"${SLURM_SUBMIT_DIR:?}"/' + shlex.quote(package["application_check"]["stdout"])
+    stdout_expr = '"$WORKDIR"/' + shlex.quote(package["application_check"]["stdout"])
     values = {
         "executable": shlex.quote(package["executable"]),
         "input": input_name,
@@ -841,7 +857,11 @@ def render_batch_script(package: dict[str, Any]) -> str:
     setup = [
         "set -eo pipefail",
         "umask 077",
-        'cd -- "${SLURM_SUBMIT_DIR:?}"',
+        # Slurm sets WorkDir from --chdir, but SLURM_SUBMIT_DIR can still point
+        # at the shell's submission directory.  Capture the actual job working
+        # directory once and use it for every generated path.
+        'WORKDIR="$(pwd)"',
+        'cd -- "$WORKDIR"',
     ]
     output_paths = [package["application_check"]["stdout"]]
     output_paths.extend(package["application_check"].get("expected_outputs", []))
@@ -849,10 +869,10 @@ def render_batch_script(package: dict[str, Any]) -> str:
     for output in output_paths:
         parent = str(PurePosixPath(output).parent)
         if parent != ".":
-            setup.append('mkdir -p -- "${SLURM_SUBMIT_DIR:?}"/' + shlex.quote(parent))
+            setup.append('mkdir -p -- "$WORKDIR"/' + shlex.quote(parent))
     deck_parent = str(primary.parent)
     if deck_parent != ".":
-        setup.append('cd -- "${SLURM_SUBMIT_DIR:?}"/' + shlex.quote(deck_parent))
+        setup.append('cd -- "$WORKDIR"/' + shlex.quote(deck_parent))
     setup.extend([
         "source /public1/soft/modules/module.sh",
         "module load " + shlex.quote(resources["module"]),
@@ -1486,22 +1506,28 @@ def cleanup_validation_workspace(workspace: str, config: str, ssh_exe: str) -> N
         "case \"$target_real/\" in \"$root/\"*) rm -rf -- \"$target_real\";; *) exit 45;; esac; "
         "test ! -e \"$target\" && test ! -L \"$target\""
     )
-    try:
-        result = remote_command(config, ssh_exe, command, timeout=25)
-        if result.returncode != 0:
-            raise InterfaceError(
-                "VALIDATION_TEMP_CLEANUP_FAILED",
-                "Unable to confirm removal of the private CP2K validation workspace; validation is not accepted",
-                EXIT_REMOTE,
-            )
-    except InterfaceError:
-        raise
-    except Exception as exc:
-        raise InterfaceError(
-            "VALIDATION_TEMP_CLEANUP_FAILED",
-            "Unable to confirm removal of the private CP2K validation workspace; validation is not accepted",
-            EXIT_REMOTE,
-        ) from exc
+    # Removal is idempotent and confined to the verified private tmp root, so a
+    # bounded retry absorbs transient login-node/SSH latency without weakening
+    # the fail-closed guarantee: after the final attempt the caller still fails.
+    last_problem = "unknown transient failure"
+    for attempt in range(3):
+        try:
+            result = remote_command(config, ssh_exe, command, timeout=60)
+            if result.returncode == 0:
+                return
+            last_problem = f"remote exit {result.returncode}"
+        except InterfaceError as exc:
+            last_problem = exc.code
+        except Exception as exc:  # noqa: BLE001 - normalize to a typed, sanitized failure
+            last_problem = type(exc).__name__
+        if attempt < 2:
+            time.sleep(2 * (attempt + 1))
+    raise InterfaceError(
+        "VALIDATION_TEMP_CLEANUP_FAILED",
+        "Unable to confirm removal of the private CP2K validation workspace after bounded retries; validation is not accepted",
+        EXIT_REMOTE,
+        {"last_problem": last_problem},
+    )
 
 
 def parse_marked_output(raw: str, begin: str, end: str) -> str:
@@ -2207,22 +2233,80 @@ def do_reconcile(request: dict[str, Any], package: dict[str, Any] | None = None)
         return response_for_record(job_record, job_path)
 
 
-def remote_output_digest(job_dir: str, relative: str, config: str, ssh_exe: str) -> str:
-    remote = safe_remote_join(job_dir, relative)
-    q = shlex.quote(remote)
+def remote_output_digest(
+    job_dir: str,
+    relative: str,
+    config: str,
+    ssh_exe: str,
+    *,
+    fallback_relative: str | None = None,
+) -> tuple[str, str]:
+    """Hash a selected output, preferring its configured path then a safe deck-parent fallback.
+
+    The remote shell resolves the job directory once, chooses only validated
+    relative candidates, rejects symlink/non-canonical components with an exact
+    realpath comparison, and proves the final regular file remains below job_dir.
+    """
+    candidates = [validate_relpath(relative, "selected_outputs[].backend_remote_path")]
+    if fallback_relative:
+        fallback = validate_relpath(
+            fallback_relative, "selected_outputs[].fallback_backend_remote_path"
+        )
+        if fallback not in candidates:
+            candidates.append(fallback)
+
     rootq = shlex.quote(job_dir)
+    branches = []
+    for index, candidate in enumerate(candidates):
+        relative_q = shlex.quote(candidate)
+        keyword = "if" if index == 0 else "elif"
+        branches.append(
+            f"{keyword} test -e \"$root\"/{relative_q} || "
+            f"test -L \"$root\"/{relative_q}; then "
+            f"candidate=\"$root\"/{relative_q}; selected={relative_q};"
+        )
     cmd = (
         "set -eu; "
-        f"p=$(realpath -e {q}); "
         f"root=$(realpath -e {rootq}); "
-        "case \"$p\" in \"$root/\"*) ;; *) echo 'path escapes job directory' >&2; exit 45;; esac; "
-        "test -f \"$p\"; sha256sum -- \"$p\""
+        "candidate=''; selected=''; "
+        + " ".join(branches)
+        + " else echo 'selected output is missing' >&2; exit 44; fi; "
+        "resolved=$(realpath -e \"$candidate\"); "
+        "test \"$resolved\" = \"$candidate\" || { echo 'selected output traverses a symlink or non-canonical path' >&2; exit 45; }; "
+        "case \"$resolved\" in \"$root/\"*) ;; *) echo 'path escapes job directory' >&2; exit 45;; esac; "
+        "test -f \"$resolved\"; "
+        "line=$(sha256sum -- \"$resolved\"); digest=${line%% *}; "
+        "printf '%s\\t%s\\n' \"$digest\" \"$selected\""
     )
     result = remote_command(config, ssh_exe, cmd)
     raw = require_remote_success(result, f"Verify selected remote output {relative}")
+    match = re.fullmatch(r"([0-9a-fA-F]{64})\t([^\r\n]+)", raw.strip())
+    if not match:
+        raise InterfaceError("REMOTE_CHECKSUM_INVALID", f"Unable to parse selected output checksum/path: {relative}", EXIT_REMOTE)
+    selected_relative = validate_relpath(match.group(2), "remote_selected_output_path")
+    if selected_relative not in candidates:
+        raise InterfaceError("REMOTE_CHECKSUM_INVALID", "Remote output verification returned an unrequested path", EXIT_REMOTE)
+    return match.group(1).lower(), selected_relative
+
+
+def remote_standard_log_digest(job_id: str, suffix: str, config: str, ssh_exe: str) -> str:
+    """Hash one backend-owned Slurm log after proving it stays in the allowed log root."""
+    remote = f"{REMOTE_LOGS}/wcl-{job_id}.{suffix}"
+    q = shlex.quote(remote)
+    rootq = shlex.quote(REMOTE_LOGS)
+    cmd = (
+        "set -eu; "
+        f"root=$(realpath -e {rootq}); "
+        f"p=$(realpath -e {q}); "
+        f"test \"$root\" = {rootq}; "
+        "case \"$p\" in \"$root/\"*) ;; *) echo 'log path escapes allowed log directory' >&2; exit 45;; esac; "
+        "test -f \"$p\"; sha256sum -- \"$p\""
+    )
+    result = remote_command(config, ssh_exe, cmd)
+    raw = require_remote_success(result, f"Verify standard Slurm log {remote}")
     match = re.match(r"^([0-9a-fA-F]{64})\s+", raw)
     if not match:
-        raise InterfaceError("REMOTE_CHECKSUM_INVALID", f"Unable to parse selected output checksum: {relative}", EXIT_REMOTE)
+        raise InterfaceError("REMOTE_CHECKSUM_INVALID", f"Unable to parse standard log checksum: {remote}", EXIT_REMOTE)
     return match.group(1).lower()
 
 
@@ -2244,9 +2328,37 @@ def do_collect(request: dict[str, Any]) -> dict[str, Any]:
         raise InterfaceError("LOCAL_RESULT_DESTINATION_MISSING", "Primary input directory is not available for result collection", EXIT_BLOCKED)
     collected = []
     for item in selected:
-        rel = validate_relpath(item["remote_path"], "selected_outputs[].backend_remote_path")
-        digest = remote_output_digest(job_dir, rel, config, ssh_exe)
-        name = PurePosixPath(rel).name
+        standard = STANDARD_LOG_OUTPUTS.get(str(item.get("artifact_id") or ""))
+        if standard:
+            _format_id, _role, _relative, suffix = standard
+            digest = remote_standard_log_digest(record["job_id"], suffix, config, ssh_exe)
+            name = f"slurm-{record['job_id']}.{suffix}"
+            rel = None
+        else:
+            rel = validate_relpath(item["remote_path"], "selected_outputs[].backend_remote_path")
+            primary_input = next(
+                (
+                    row for row in (interface.get("files") or [])
+                    if isinstance(row, dict) and row.get("role") == "primary_input"
+                ),
+                None,
+            )
+            fallback_rel = None
+            if primary_input is not None:
+                primary_remote = validate_relpath(
+                    str(primary_input.get("remote_path") or ""),
+                    "interface.files[].primary_input.remote_path",
+                )
+                deck_parent = PurePosixPath(primary_remote).parent.as_posix()
+                if deck_parent != ".":
+                    fallback_rel = validate_relpath(
+                        (PurePosixPath(deck_parent) / rel).as_posix(),
+                        "selected_outputs[].fallback_backend_remote_path",
+                    )
+            digest, rel = remote_output_digest(
+                job_dir, rel, config, ssh_exe, fallback_relative=fallback_rel,
+            )
+            name = PurePosixPath(rel).name
         target = destination / name
         already_present = False
         if target.exists() or target.is_symlink():
@@ -2265,7 +2377,8 @@ def do_collect(request: dict[str, Any]) -> dict[str, Any]:
                         break
                     index += 1
         if not already_present:
-            remote = safe_remote_join(job_dir, rel)
+            remote = (f"{REMOTE_LOGS}/wcl-{record['job_id']}.{standard[3]}" if standard
+                      else safe_remote_join(job_dir, rel))
             fd, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.download-", dir=str(destination))
             os.close(fd)
             temporary = Path(temporary_name)
@@ -2367,6 +2480,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("operation", choices=("capabilities", "preflight", "prepare", "validate_input", "submit", "status", "reconcile", "collect"))
     parser.add_argument("--request", required=False, help="Path to one versioned JSON request file, or '-' for stdin")
     args = parser.parse_args(argv)
+    req = None
     try:
         if args.operation == "capabilities" and not args.request:
             emit(operation_capabilities())
@@ -2390,13 +2504,15 @@ def main(argv: list[str] | None = None) -> int:
         stderr(f"{exc.code}: {redact_message(str(exc))}")
         payload = response(
             "SUBMISSION_UNKNOWN" if exc.exit_code == EXIT_UNKNOWN else ("BLOCKED" if exc.exit_code in {EXIT_BLOCKED, EXIT_INVALID} else "FAILED"),
-            operation=args.operation, code=exc.code, message=str(exc), diagnostics=exc.details,
+            operation=args.operation, invocation_id=(req.get("invocation_id") if isinstance(req, dict) else None),
+            code=exc.code, message=str(exc), diagnostics=exc.details,
         )
         emit(payload)
         return exc.exit_code
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
         stderr(f"INTERNAL_ERROR: {redact_message(str(exc))}")
-        emit(response("FAILED", operation=args.operation, code="INTERNAL_ERROR", message=str(exc)))
+        emit(response("FAILED", operation=args.operation, invocation_id=(req.get("invocation_id") if isinstance(req, dict) else None),
+                      code="INTERNAL_ERROR", message=str(exc)))
         return EXIT_FAILED
 
 
