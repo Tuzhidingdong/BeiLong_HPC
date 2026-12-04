@@ -74,8 +74,11 @@ def create(a):
     root = Path(a.project_root).expanduser().resolve(strict=True)
     if min(a.nodes, a.ntasks, a.cpus_per_task) < 1:
         raise ValueError("nodes, ntasks, and cpus-per-task must be positive integers")
-    if not a.mem.strip() or not a.time.strip():
-        raise ValueError("memory and time requests must be non-empty")
+    if not a.mem.strip():
+        raise ValueError("memory request must be non-empty")
+    time_value = (a.time or "UNLIMITED").strip()
+    if not time_value or time_value.upper() == "UNLIMITED":
+        time_value = "UNLIMITED"
     primary = file_info(a.primary_input, root)
     script = file_info(a.script, root)
     inputs, seen = [primary], {primary["path"]}
@@ -96,7 +99,7 @@ def create(a):
         "slurm": {
             "account": a.account, "partition": a.partition, "qos": a.qos or None,
             "nodes": a.nodes, "ntasks": a.ntasks, "cpus_per_task": a.cpus_per_task,
-            "memory_requested": a.mem, "time_limit": a.time, "gres": a.gres or None,
+            "memory_requested": a.mem, "time_limit": time_value, "gres": a.gres or None,
             "state": "SUBMITTED", "node_list": None, "elapsed": None,
             "max_rss": None, "max_rss_scope": None, "memory_peak_job_gib": None,
             "memory_peak_source": None, "exit_code": None},
@@ -293,7 +296,7 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create", help="Create record after sbatch returns a Job ID")
     for name in ("project-root","job-id","software","module","primary-input","script","remote-dir","mem","time"):
-        c.add_argument("--"+name, required=True)
+        c.add_argument("--"+name, required=(name != "time"), **({"default": "UNLIMITED"} if name == "time" else {}))
     c.add_argument("--input", action="append", default=[])
     c.add_argument("--workload-class", default="")
     c.add_argument("--purpose", choices=("smoke","production","benchmark"), default="smoke")
