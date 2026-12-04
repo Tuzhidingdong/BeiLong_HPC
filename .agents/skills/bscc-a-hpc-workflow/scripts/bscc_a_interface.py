@@ -822,7 +822,7 @@ def render_batch_script(package: dict[str, Any]) -> str:
         raise InterfaceError("LAUNCH_TEMPLATE_PLACEHOLDER_MISSING", "Local launch template must use {executable}, {input}, and {stdout}", EXIT_BLOCKED)
     primary = PurePosixPath(package["primary_input"])
     input_name = shlex.quote(primary.name)
-    stdout_expr = '"${SLURM_SUBMIT_DIR:?}"/' + shlex.quote(package["application_check"]["stdout"])
+    stdout_expr = '"$WORKDIR"/' + shlex.quote(package["application_check"]["stdout"])
     values = {
         "executable": shlex.quote(package["executable"]),
         "input": input_name,
@@ -857,7 +857,11 @@ def render_batch_script(package: dict[str, Any]) -> str:
     setup = [
         "set -eo pipefail",
         "umask 077",
-        'cd -- "${SLURM_SUBMIT_DIR:?}"',
+        # Slurm sets WorkDir from --chdir, but SLURM_SUBMIT_DIR can still point
+        # at the shell's submission directory.  Capture the actual job working
+        # directory once and use it for every generated path.
+        'WORKDIR="$(pwd)"',
+        'cd -- "$WORKDIR"',
     ]
     output_paths = [package["application_check"]["stdout"]]
     output_paths.extend(package["application_check"].get("expected_outputs", []))
@@ -865,10 +869,10 @@ def render_batch_script(package: dict[str, Any]) -> str:
     for output in output_paths:
         parent = str(PurePosixPath(output).parent)
         if parent != ".":
-            setup.append('mkdir -p -- "${SLURM_SUBMIT_DIR:?}"/' + shlex.quote(parent))
+            setup.append('mkdir -p -- "$WORKDIR"/' + shlex.quote(parent))
     deck_parent = str(primary.parent)
     if deck_parent != ".":
-        setup.append('cd -- "${SLURM_SUBMIT_DIR:?}"/' + shlex.quote(deck_parent))
+        setup.append('cd -- "$WORKDIR"/' + shlex.quote(deck_parent))
     setup.extend([
         "source /public1/soft/modules/module.sh",
         "module load " + shlex.quote(resources["module"]),
