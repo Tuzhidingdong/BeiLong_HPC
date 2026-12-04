@@ -491,7 +491,7 @@ def validate_invocation(request: dict[str, Any]) -> dict[str, str]:
 def validate_resources(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise InterfaceError("RESOURCE_PROFILE_REQUIRED", "package.resource_profile is required", EXIT_INVALID)
-    required = ("partition", "nodes", "ntasks", "cpus_per_task", "memory", "time")
+    required = ("partition", "nodes", "ntasks", "cpus_per_task", "memory")
     out = dict(raw)
     missing = [x for x in required if x not in out or out[x] in (None, "")]
     if missing:
@@ -504,13 +504,20 @@ def validate_resources(raw: Any) -> dict[str, Any]:
         if value < 1:
             raise InterfaceError("INVALID_RESOURCE_PROFILE", f"{key} must be a positive integer", EXIT_INVALID)
         out[key] = value
-    for key in ("partition", "memory", "time"):
+    for key in ("partition", "memory"):
         if not isinstance(out[key], str) or not out[key].strip() or any(c in out[key] for c in "\r\n\x00"):
             raise InterfaceError("INVALID_RESOURCE_PROFILE", f"{key} must be a non-empty single-line string", EXIT_INVALID)
         out[key] = out[key].strip()
-    duration = parse_slurm_duration(out["time"])
-    if duration is None or duration <= 0:
-        raise InterfaceError("INVALID_RESOURCE_PROFILE", "time must be a positive finite Slurm duration (for example 01:30:00)", EXIT_INVALID)
+    raw_time = out.get("time")
+    if raw_time is None or (isinstance(raw_time, str) and raw_time.strip().upper() in {"", "UNLIMITED"}):
+        out["time"] = None
+    elif not isinstance(raw_time, str) or any(c in raw_time for c in "\r\n\x00"):
+        raise InterfaceError("INVALID_RESOURCE_PROFILE", "time must be a single-line finite Slurm duration or UNLIMITED", EXIT_INVALID)
+    else:
+        out["time"] = raw_time.strip()
+        duration = parse_slurm_duration(out["time"])
+        if duration is None or duration <= 0:
+            raise InterfaceError("INVALID_RESOURCE_PROFILE", "time must be a positive finite Slurm duration or UNLIMITED", EXIT_INVALID)
     for key in ("account", "qos", "gres"):
         if out.get(key) is not None:
             if not isinstance(out[key], str) or any(c in out[key] for c in "\r\n\x00"):
@@ -768,10 +775,13 @@ def validate_batch_script(script: str, resources: dict[str, Any]) -> None:
         "ntasks": str(resources["ntasks"]),
         "cpus_per_task": str(resources["cpus_per_task"]),
         "mem": resources["memory"],
-        "time": resources["time"],
         "output": f"{REMOTE_LOGS}/wcl-%j.out",
         "error": f"{REMOTE_LOGS}/wcl-%j.err",
     }
+    if resources.get("time") is not None:
+        required["time"] = resources["time"]
+    elif directives.get("time"):
+        raise InterfaceError("SBATCH_TIME_NOT_APPROVED", "Batch script must omit --time when profile has no finite time limit", EXIT_BLOCKED)
     for key, expected in required.items():
         vals = directives.get(key, [])
         if vals != [str(expected)]:
@@ -845,10 +855,11 @@ def render_batch_script(package: dict[str, Any]) -> str:
         f"#SBATCH --ntasks={resources['ntasks']}",
         f"#SBATCH --cpus-per-task={resources['cpus_per_task']}",
         f"#SBATCH --mem={resources['memory']}",
-        f"#SBATCH --time={resources['time']}",
-        f"#SBATCH --output={REMOTE_LOGS}/wcl-%j.out",
+         f"#SBATCH --output={REMOTE_LOGS}/wcl-%j.out",
         f"#SBATCH --error={REMOTE_LOGS}/wcl-%j.err",
     ]
+    if resources.get("time") is not None:
+        directives.insert(7, f"#SBATCH --time={resources['time']}")
     for key, flag in (("account", "--account"), ("qos", "--qos"), ("gres", "--gres")):
         value = resources.get(key)
         if value:
@@ -1057,13 +1068,16 @@ def remote_preflight(package: dict[str, Any], config: str, ssh_exe: str, *, time
     if not matching or not any(r["availability"] == "up" for r in matching):
         raise InterfaceError("PARTITION_NOT_UP", f"Requested partition {package['resource_profile']['partition']} is not currently reported UP", EXIT_BLOCKED, {"observed": rows})
     limit = matching[0]["time_limit"]
-    requested_seconds = parse_slurm_duration(package["resource_profile"]["time"])
+    requested_time = package["resource_profile"].get("time")
+    requested_seconds = parse_slurm_duration(requested_time) if requested_time is not None else None
+    unlimited_partition = limit.strip().upper() in {"UNLIMITED", "INFINITE", "UNLIMITED*"}
     limit_seconds = parse_slurm_duration(limit)
-    if limit.upper() not in {"UNLIMITED", "INFINITE", "UNLIMITED*"} and limit_seconds is None:
+    if not unlimited_partition and limit_seconds is None:
         raise InterfaceError("PARTITION_TIME_LIMIT_UNPARSEABLE", "Unable to interpret the selected partition's live time limit; submission is blocked", EXIT_BLOCKED)
-    if limit_seconds is not None and requested_seconds > limit_seconds:
-        raise InterfaceError("PARTITION_TIME_LIMIT_EXCEEDED", "Requested wall time exceeds the selected partition's live time limit", EXIT_BLOCKED,
-                             {"partition_time_limit": limit, "requested_time": package["resource_profile"]["time"]})
+    if requested_seconds is None and not unlimited_partition:
+        raise InterfaceError("PARTITION_TIME_LIMIT_REQUIRED", "The selected partition has finite MaxTime; specify an explicit finite time not exceeding the partition limit", EXIT_BLOCKED, {"partition_time_limit": limit})
+    if limit_seconds is not None and requested_seconds is not None and requested_seconds > limit_seconds:
+        raise InterfaceError("PARTITION_TIME_LIMIT_EXCEEDED", "Requested wall time exceeds the selected partition's live time limit", EXIT_BLOCKED, {"partition_time_limit": limit, "requested_time": requested_time})
     return {"remote_user": EXPECTED_REMOTE_USER, "remote_root": REMOTE_ROOT, "partition": matching[0], "ssh_alias": DEFAULT_ALIAS}
 
 
@@ -1338,7 +1352,7 @@ def build_record_from_intent(intent: dict[str, Any], job_id: str) -> tuple[Path,
         args = type("Args", (), {
             "project_root": str(root), "job_id": job_id, "software": intent["software"], "module": intent["module"],
             "primary_input": primary_input, "script": script, "remote_dir": intent["remote"]["directory"],
-            "mem": rsrc["memory_requested"], "time": rsrc["time_limit"], "input": inputs,
+            "mem": rsrc["memory_requested"], "time": rsrc["time_limit"] or "UNLIMITED", "input": inputs,
             "workload_class": intent.get("workload_class") or "", "purpose": intent.get("purpose", "production"),
             "partition": rsrc["partition"], "connection_alias": DEFAULT_ALIAS, "account": rsrc.get("account") or "",
             "qos": rsrc.get("qos") or "", "nodes": rsrc["nodes"], "ntasks": rsrc["ntasks"],

@@ -124,7 +124,7 @@ The request carries a backend-owned resource-profile identifier, not raw Slurm n
 <project>/.agents/skills/bscc-a-hpc-workflow/.hpc/callable-config.json
 ```
 
-For CP2K input validation, the selected local profile must define `software`, the exact `module`, `executable` and `expected_cp2k_version`. For prepare/submit it additionally needs approved `partition`, `nodes`, `ntasks`, `cpus_per_task`, `memory`, `time`, optional `account`/`qos`/`gres`, `application_check`, allowed output mappings, and `launch_command_template`. The example intentionally has no guessed defaults.
+For CP2K input validation, the selected local profile must define `software`, the exact `module`, `executable` and `expected_cp2k_version`. For prepare/submit it additionally needs approved `partition`, `nodes`, `ntasks`, `cpus_per_task`, `memory`, optional `time`, optional `account`/`qos`/`gres`, `application_check`, allowed output mappings, and `launch_command_template`. Omission, `null`, an empty string, or `UNLIMITED` means no `#SBATCH --time` directive. This is allowed only when the live partition reports `MaxTime=UNLIMITED`; finite `MaxTime` fails closed and requires an explicit finite time within the partition limit. The allocation then ends naturally when the program exits. The example intentionally has no guessed defaults.
 
 Only these paths/settings are read locally by BeiLong. Do not pass SSH config, credentials, account/QoS or resource numbers from Pipeline. The `.hpc/.gitignore` excludes the callable configuration, local job records, generated `callable-scripts/` and lock files.
 
