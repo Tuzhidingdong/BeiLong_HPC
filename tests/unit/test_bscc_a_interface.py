@@ -918,6 +918,83 @@ The offending line contained confidential coordinates
             self.assertEqual(payload["outputs"][0]["local_path"], str(output.resolve()))
             self.assertEqual(payload["outputs"][0]["uri"], "beilong-output:opaque-reference")
 
+    def test_do_collect_uses_primary_deck_parent_when_configured_output_is_missing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            deck_dir = root / "files" / "decks"
+            deck_dir.mkdir(parents=True)
+            primary = deck_dir / "main.inp"
+            primary.write_text("&GLOBAL\\n&END GLOBAL\\n", encoding="utf-8")
+            output_bytes = b"synthetic optimized structure\\n"
+            digest = api.sha256_bytes(output_bytes)
+            record = {
+                "status": "PASS",
+                "job_id": "123",
+                "remote": {"directory": "/remote/jobs/job-123"},
+                "primary_input": {"path": str(primary)},
+                "interface": {
+                    "files": [{"role": "primary_input", "remote_path": "files/decks/main.inp"}],
+                    "selected_outputs": [{
+                        "artifact_id": "artifact-optimized",
+                        "format_id": "xyz",
+                        "role": "optimized_structure",
+                        "remote_path": "optimized_structure.xyz",
+                    }],
+                },
+            }
+
+            def fake_scp(argv, **kwargs):
+                Path(argv[-1]).write_bytes(output_bytes)
+                return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+            with (
+                mock.patch.object(api, "lookup_invocation", return_value=(root / "record.json", record, root)),
+                mock.patch.object(api, "ssh_defaults", return_value=("ssh-config", "ssh.exe", "scp.exe")),
+                mock.patch.object(
+                    api, "remote_output_digest",
+                    return_value=(digest, "files/decks/optimized_structure.xyz"),
+                ) as verify_remote,
+                mock.patch.object(api.subprocess, "run", side_effect=fake_scp),
+                mock.patch.object(api.RECORD, "update"),
+                mock.patch.object(api.RECORD, "load", return_value=record),
+                mock.patch.object(api.RECORD, "save"),
+                mock.patch.object(api, "response_for_record", side_effect=lambda latest, _path: {
+                    "outputs": latest["interface"]["collected_outputs"]
+                }),
+            ):
+                result = api.do_collect({"operation": "collect"})
+
+            verify_remote.assert_called_once_with(
+                "/remote/jobs/job-123", "optimized_structure.xyz",
+                "ssh-config", "ssh.exe",
+                fallback_relative="files/decks/optimized_structure.xyz",
+            )
+            self.assertEqual(Path(result["outputs"][0]["local_path"]).read_bytes(), output_bytes)
+            self.assertEqual(result["outputs"][0]["sha256"], digest)
+
+    def test_remote_output_digest_rejects_escape_and_symlink_candidates(self):
+        with mock.patch.object(api, "remote_command") as remote:
+            with self.assertRaises(api.InterfaceError):
+                api.remote_output_digest(
+                    "/remote/jobs/job-1", "optimized_structure.xyz",
+                    "ssh-config", "ssh.exe", fallback_relative="../outside/result.xyz",
+                )
+            remote.assert_not_called()
+
+        failed = type("RemoteFailure", (), {
+            "returncode": 45, "stdout": "", "stderr": "selected output traverses a symlink"
+        })()
+        with mock.patch.object(api, "remote_command", return_value=failed) as remote:
+            with self.assertRaises(api.InterfaceError):
+                api.remote_output_digest(
+                    "/remote/jobs/job-1", "optimized_structure.xyz",
+                    "ssh-config", "ssh.exe", fallback_relative="files/decks/optimized_structure.xyz",
+                )
+        command = remote.call_args.args[2]
+        self.assertIn('test "$resolved" = "$candidate"', command)
+        self.assertIn('case "$resolved" in "$root/"*)', command)
+        self.assertIn("files/decks/optimized_structure.xyz", command)
+
     def test_public_response_redacts_private_paths_and_backend_username(self):
         safe = api.response("FAILED", code="TEST", message="failed at /public1/home/sc50837/wcl/private/file")
         serialized = json.dumps(safe)
