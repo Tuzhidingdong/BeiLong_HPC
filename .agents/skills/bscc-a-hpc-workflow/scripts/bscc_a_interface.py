@@ -1496,22 +1496,28 @@ def cleanup_validation_workspace(workspace: str, config: str, ssh_exe: str) -> N
         "case \"$target_real/\" in \"$root/\"*) rm -rf -- \"$target_real\";; *) exit 45;; esac; "
         "test ! -e \"$target\" && test ! -L \"$target\""
     )
-    try:
-        result = remote_command(config, ssh_exe, command, timeout=25)
-        if result.returncode != 0:
-            raise InterfaceError(
-                "VALIDATION_TEMP_CLEANUP_FAILED",
-                "Unable to confirm removal of the private CP2K validation workspace; validation is not accepted",
-                EXIT_REMOTE,
-            )
-    except InterfaceError:
-        raise
-    except Exception as exc:
-        raise InterfaceError(
-            "VALIDATION_TEMP_CLEANUP_FAILED",
-            "Unable to confirm removal of the private CP2K validation workspace; validation is not accepted",
-            EXIT_REMOTE,
-        ) from exc
+    # Removal is idempotent and confined to the verified private tmp root, so a
+    # bounded retry absorbs transient login-node/SSH latency without weakening
+    # the fail-closed guarantee: after the final attempt the caller still fails.
+    last_problem = "unknown transient failure"
+    for attempt in range(3):
+        try:
+            result = remote_command(config, ssh_exe, command, timeout=60)
+            if result.returncode == 0:
+                return
+            last_problem = f"remote exit {result.returncode}"
+        except InterfaceError as exc:
+            last_problem = exc.code
+        except Exception as exc:  # noqa: BLE001 - normalize to a typed, sanitized failure
+            last_problem = type(exc).__name__
+        if attempt < 2:
+            time.sleep(2 * (attempt + 1))
+    raise InterfaceError(
+        "VALIDATION_TEMP_CLEANUP_FAILED",
+        "Unable to confirm removal of the private CP2K validation workspace after bounded retries; validation is not accepted",
+        EXIT_REMOTE,
+        {"last_problem": last_problem},
+    )
 
 
 def parse_marked_output(raw: str, begin: str, end: str) -> str:
