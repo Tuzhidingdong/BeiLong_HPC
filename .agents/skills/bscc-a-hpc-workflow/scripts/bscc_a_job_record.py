@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Maintain explicit local Slurm run records; hashes only named files."""
 from __future__ import annotations
-import argparse, hashlib, json, os, re, shlex, subprocess, sys, tempfile
+import argparse, hashlib, json, os, re, shlex, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -193,9 +193,21 @@ def sync_record(a):
     root = Path(a.project_root).expanduser().resolve(strict=True)
     path = target_path(root, a.job_id)
     r = load(path)
-    allocation_raw, allocation_fields = ssh_sacct(a.connection_alias, a.job_id, True, a.ssh_config, a.ssh_executable)
-    allocation_rows = parse_parsable_rows(allocation_raw, allocation_fields)
-    main = next((row for row in allocation_rows if row[0] == a.job_id), None)
+    allocation_raw, allocation_fields = "", 0
+    allocation_rows = []
+    main = None
+    # Right after sbatch, sacct can briefly omit the allocation row while the
+    # scheduler is still indexing the new job.  A bounded retry absorbs that
+    # transient without turning a real Job ID into an unavailable task; after
+    # the final attempt the original fail-closed error is still raised.
+    for attempt in range(3):
+        allocation_raw, allocation_fields = ssh_sacct(a.connection_alias, a.job_id, True, a.ssh_config, a.ssh_executable)
+        allocation_rows = parse_parsable_rows(allocation_raw, allocation_fields)
+        main = next((row for row in allocation_rows if row[0] == a.job_id), None)
+        if main is not None:
+            break
+        if attempt < 2:
+            time.sleep(2)
     if main is None:
         raise RuntimeError(
             f"No allocation row for Job ID {a.job_id}; sacct may not have indexed it yet. "
