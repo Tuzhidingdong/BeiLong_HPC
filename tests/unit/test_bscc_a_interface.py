@@ -236,6 +236,47 @@ class CallableInterfaceTests(unittest.TestCase):
             "selected_outputs": [],
         }
 
+    def test_optional_unlimited_time_profile_renders_without_time_directive(self):
+        for raw_time in (None, "", "UNLIMITED", "unlimited"):
+            profile = self._sample_profile()
+            profile["time"] = raw_time
+            resources = api.validate_resources(profile)
+            self.assertIsNone(resources["time"])
+            package = self._sample_execution_package()
+            package["resource_profile"] = resources
+            script = api.render_batch_script(package)
+            self.assertNotIn("#SBATCH --time", script)
+            api.validate_batch_script(script, resources)
+        profile = self._sample_profile()
+        profile.pop("time")
+        resources = api.validate_resources(profile)
+        package = self._sample_execution_package()
+        package["resource_profile"] = resources
+        script = api.render_batch_script(package)
+        self.assertNotIn("#SBATCH --time", script)
+        api.validate_batch_script(script, resources)
+
+    def test_unlimited_profile_requires_unlimited_live_partition(self):
+        package = self._sample_execution_package()
+        package["resource_profile"]["time"] = None
+        unlimited = type("Completed", (), {"returncode": 0, "stdout": "amd_256|up|UNLIMITED|2|128\\n", "stderr": ""})()
+        with mock.patch.object(api, "remote_command", return_value=unlimited):
+            result = api.remote_preflight(package, "ssh-config", "ssh.exe")
+        self.assertEqual(result["partition"]["time_limit"], "UNLIMITED")
+        finite = type("Completed", (), {"returncode": 0, "stdout": "amd_256|up|12:00:00|2|128\\n", "stderr": ""})()
+        with mock.patch.object(api, "remote_command", return_value=finite):
+            with self.assertRaises(api.InterfaceError) as error:
+                api.remote_preflight(package, "ssh-config", "ssh.exe")
+        self.assertEqual(error.exception.code, "PARTITION_TIME_LIMIT_REQUIRED")
+
+    def test_explicit_finite_time_behavior_is_unchanged(self):
+        package = self._sample_execution_package()
+        resources = api.validate_resources(package["resource_profile"])
+        package["resource_profile"] = resources
+        script = api.render_batch_script(package)
+        self.assertIn("#SBATCH --time=12:00:00", script)
+        api.validate_batch_script(script, resources)
+
     def test_backend_renders_privacy_safe_slurm_script_from_local_profile(self):
         script = api.render_batch_script(self._sample_execution_package())
         self.assertIn("#SBATCH --job-name=wcl", script)
