@@ -169,7 +169,7 @@ A validation-capable profile must include locally approved values for:
 }
 ```
 
-A calculation-capable profile additionally defines the owner-approved Slurm resources (`partition`, `nodes`, `ntasks`, `cpus_per_task`, `memory`, `time`, and optional `account`, `qos`, `gres`), `application_check`, allowed `outputs`, and a single-line `launch_command_template`.
+A calculation-capable profile additionally defines the owner-approved Slurm resources (`partition`, `nodes`, `ntasks`, `cpus_per_task`, `memory`, `time`, and optional `account`, `qos`, `gres`), `application_check`, allowed `outputs`, and a single-line `launch_command_template`. The `time` field is optional: omission, `null`, an empty string, or `"UNLIMITED"` (case-insensitive) means no `#SBATCH --time` directive. This is allowed only when the live partition reports `MaxTime=UNLIMITED`; finite `MaxTime` fails closed and requires an explicit finite `time` within the partition limit. The allocation then ends naturally when the program exits.
 
 Example launch template:
 
