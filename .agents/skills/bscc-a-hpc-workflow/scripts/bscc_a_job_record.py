@@ -189,6 +189,21 @@ def ssh_sacct(alias, job_id, allocation_only, ssh_config, ssh_executable):
         raise RuntimeError(f"Remote sacct command failed ({result.returncode}): {detail}")
     return result.stdout, fields.count(",") + 1
 
+def ssh_squeue_state(alias, job_id, ssh_config, ssh_executable):
+    """Read the live queue state for a job that sacct has not indexed yet."""
+    command = "squeue -j " + shlex.quote(job_id) + " -h -o '%T'"
+    try:
+        result = subprocess.run(
+            [ssh_executable, "-F", str(Path(ssh_config).expanduser()), "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", alias, command],
+            capture_output=True, text=True, timeout=35, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"SSH/squeue query failed: {exc}") from exc
+    if result.returncode != 0:
+        return None
+    states = [line.strip().upper() for line in result.stdout.splitlines() if line.strip()]
+    return states[0] if states else None
+
 def sync_record(a):
     root = Path(a.project_root).expanduser().resolve(strict=True)
     path = target_path(root, a.job_id)
@@ -209,10 +224,18 @@ def sync_record(a):
         if attempt < 2:
             time.sleep(2)
     if main is None:
-        raise RuntimeError(
-            f"No allocation row for Job ID {a.job_id}; sacct may not have indexed it yet. "
-            "Check the Job ID and try again later."
-        )
+        # sacct -X can lag behind squeue immediately after sbatch.  If the live
+        # queue still knows the job, record its queued state instead of
+        # declaring the task unavailable; a genuinely unknown Job ID still
+        # fails closed below.
+        queued_state = ssh_squeue_state(a.connection_alias, a.job_id, a.ssh_config, a.ssh_executable)
+        if queued_state in {"PENDING", "CONFIGURING", "RUNNING", "COMPLETING"}:
+            main = [a.job_id, queued_state, "00:00:00", "0:0", None]
+        else:
+            raise RuntimeError(
+                f"No allocation row for Job ID {a.job_id}; sacct may not have indexed it yet. "
+                "Check the Job ID and try again later."
+            )
     s = r["slurm"]
     s["state"] = main[1].split()[0].split("+")[0].upper()
     s["elapsed"] = main[2]
