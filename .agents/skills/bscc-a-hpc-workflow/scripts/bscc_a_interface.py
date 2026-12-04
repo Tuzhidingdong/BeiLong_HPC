@@ -40,6 +40,13 @@ JOB_ID_RE = re.compile(r"^[0-9]+(?:_[0-9]+)?$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 SLURM_JOB_RE = re.compile(r"^([0-9]+)(?:;[A-Za-z0-9_.-]+)?$")
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$")
+# Pipeline-standard scheduler-log roles.  The local profile does not need to
+# repeat these backend-owned log paths; collect resolves them from the private
+# BeiLong log directory and verifies their bytes with the normal SHA-256 path.
+STANDARD_LOG_OUTPUTS = {
+    "slurm_stdout": ("text", "log", "slurm-%j.out", "out"),
+    "slurm_stderr": ("text", "log", "slurm-%j.err", "err"),
+}
 
 EXIT_OK = 0
 EXIT_INVALID = 2
@@ -416,6 +423,9 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
         selected = []
         for output_id in requested:
             spec = output_profiles.get(output_id)
+            if not isinstance(spec, dict) and output_id in STANDARD_LOG_OUTPUTS:
+                format_id, role, path, _suffix = STANDARD_LOG_OUTPUTS[output_id]
+                spec = {"format_id": format_id, "role": role, "path": path}
             if not isinstance(spec, dict):
                 raise InterfaceError("OUTPUT_PROFILE_NOT_CONFIGURED", f"Requested output {output_id!r} is not defined in the local BeiLong resource profile", EXIT_BLOCKED)
             selected.append({
@@ -2226,6 +2236,27 @@ def remote_output_digest(job_dir: str, relative: str, config: str, ssh_exe: str)
     return match.group(1).lower()
 
 
+def remote_standard_log_digest(job_id: str, suffix: str, config: str, ssh_exe: str) -> str:
+    """Hash one backend-owned Slurm log after proving it stays in the allowed log root."""
+    remote = f"{REMOTE_LOGS}/wcl-{job_id}.{suffix}"
+    q = shlex.quote(remote)
+    rootq = shlex.quote(REMOTE_LOGS)
+    cmd = (
+        "set -eu; "
+        f"root=$(realpath -e {rootq}); "
+        f"p=$(realpath -e {q}); "
+        f"test \"$root\" = {rootq}; "
+        "case \"$p\" in \"$root/\"*) ;; *) echo 'log path escapes allowed log directory' >&2; exit 45;; esac; "
+        "test -f \"$p\"; sha256sum -- \"$p\""
+    )
+    result = remote_command(config, ssh_exe, cmd)
+    raw = require_remote_success(result, f"Verify standard Slurm log {remote}")
+    match = re.match(r"^([0-9a-fA-F]{64})\s+", raw)
+    if not match:
+        raise InterfaceError("REMOTE_CHECKSUM_INVALID", f"Unable to parse standard log checksum: {remote}", EXIT_REMOTE)
+    return match.group(1).lower()
+
+
 def do_collect(request: dict[str, Any]) -> dict[str, Any]:
     path, record, root = lookup_invocation(request)
     if not record.get("job_id"):
@@ -2244,9 +2275,16 @@ def do_collect(request: dict[str, Any]) -> dict[str, Any]:
         raise InterfaceError("LOCAL_RESULT_DESTINATION_MISSING", "Primary input directory is not available for result collection", EXIT_BLOCKED)
     collected = []
     for item in selected:
-        rel = validate_relpath(item["remote_path"], "selected_outputs[].backend_remote_path")
-        digest = remote_output_digest(job_dir, rel, config, ssh_exe)
-        name = PurePosixPath(rel).name
+        standard = STANDARD_LOG_OUTPUTS.get(str(item.get("artifact_id") or ""))
+        if standard:
+            _format_id, _role, _relative, suffix = standard
+            digest = remote_standard_log_digest(record["job_id"], suffix, config, ssh_exe)
+            name = f"slurm-{record['job_id']}.{suffix}"
+            rel = None
+        else:
+            rel = validate_relpath(item["remote_path"], "selected_outputs[].backend_remote_path")
+            digest = remote_output_digest(job_dir, rel, config, ssh_exe)
+            name = PurePosixPath(rel).name
         target = destination / name
         already_present = False
         if target.exists() or target.is_symlink():
@@ -2265,7 +2303,8 @@ def do_collect(request: dict[str, Any]) -> dict[str, Any]:
                         break
                     index += 1
         if not already_present:
-            remote = safe_remote_join(job_dir, rel)
+            remote = (f"{REMOTE_LOGS}/wcl-{record['job_id']}.{standard[3]}" if standard
+                      else safe_remote_join(job_dir, rel))
             fd, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.download-", dir=str(destination))
             os.close(fd)
             temporary = Path(temporary_name)
