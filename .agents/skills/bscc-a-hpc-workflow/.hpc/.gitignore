@@ -1,2 +1,5 @@
 # Local HPC job metadata; never commit absolute paths or runtime records.
 job-records/
+callable-config.json
+*.lock
+callable-scripts/

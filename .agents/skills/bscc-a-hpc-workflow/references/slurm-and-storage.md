@@ -148,4 +148,4 @@ The normal Skill connection uses Windows OpenSSH directly with the dedicated con
 
 ## Prohibited defaults
 
-Never import UCAS account, partition, QoS, storage, module, or resource values into BSCC-A scripts. Do not cancel jobs, delete files, clean project directories, change permissions, or alter credentials without explicit authorization.
+Do not import UCAS account, partition, QoS, storage, module, or resource values into BSCC-A scripts. Do not cancel jobs, delete files, clean project directories, change permissions, or alter credentials without explicit authorization.
