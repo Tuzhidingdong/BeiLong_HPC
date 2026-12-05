@@ -1946,9 +1946,7 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     binding; it does not invent a second authorization mechanism.
     """
     auth = request.get("execution_authorization")
-    source_present, _source_value = resolve_authorization_source(
-        request, auth if isinstance(auth, dict) else None
-    )
+    resolve_authorization_source(request, auth if isinstance(auth, dict) else None)
     if not isinstance(auth, dict):
         raise InterfaceError("EXECUTION_AUTHORIZATION_REQUIRED", "submit requires the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)
     ref = auth.get("authorization_ref")
