@@ -295,6 +295,14 @@ class CallableInterfaceTests(unittest.TestCase):
         }
         reduced = dict(base, resource_overrides={"ntasks": 8, "memory": "16G"})
         self.assertEqual(api.contract_package_digest(base), api.contract_package_digest(reduced))
+        with tempfile.TemporaryDirectory() as baseline_root, tempfile.TemporaryDirectory() as reduced_root:
+            baseline = self._normalized_resource_override_package(Path(baseline_root), {})
+            effective = self._normalized_resource_override_package(Path(reduced_root), reduced["resource_overrides"])
+            self.assertNotEqual(
+                baseline["backend_profile_sha256"],
+                effective["backend_profile_sha256"],
+                "the effective local resource profile must bind the override into BeiLong's backend manifest",
+            )
 
     def _sample_profile(self):
         return {
