@@ -363,6 +363,15 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
         profile = profiles[profile_id]
         if not isinstance(profile, dict):
             raise InterfaceError("BACKEND_CONFIG_INVALID", f"Resource profile {profile_id!r} must be an object", EXIT_BLOCKED)
+        resource_overrides = package.get("resource_overrides")
+        if resource_overrides is not None:
+            if operation == "validate_input":
+                raise InterfaceError(
+                    "RESOURCE_OVERRIDES_NOT_APPLICABLE",
+                    "resource_overrides apply only to calculation packages, not validate_input",
+                    EXIT_INVALID,
+                )
+            profile = apply_resource_overrides(profile, resource_overrides)
 
         files = []
         input_groups = [("input", package.get("inputs", [])), ("dependency", package.get("dependencies", []))]
@@ -488,6 +497,104 @@ def validate_invocation(request: dict[str, Any]) -> dict[str, str]:
         values[name] = value
     return values
 
+def _positive_resource_integer(raw: Any, name: str, *, error_code: str = "INVALID_RESOURCE_PROFILE") -> int:
+    if isinstance(raw, bool):
+        value = 0
+    elif isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, str) and re.fullmatch(r"[1-9][0-9]*", raw.strip()):
+        value = int(raw.strip())
+    else:
+        value = 0
+    if value < 1:
+        raise InterfaceError(error_code, f"{name} must be a positive integer", EXIT_INVALID)
+    return value
+
+
+def _validate_cpu_allocation(resources: dict[str, Any]) -> int:
+    nodes = _positive_resource_integer(resources.get("nodes"), "nodes")
+    ntasks = _positive_resource_integer(resources.get("ntasks"), "ntasks")
+    cpus_per_task = _positive_resource_integer(resources.get("cpus_per_task"), "cpus_per_task")
+    allocated = ntasks * cpus_per_task
+    max_cores = resources.get("max_cores_per_node")
+    if max_cores is not None:
+        max_cores = _positive_resource_integer(max_cores, "max_cores_per_node")
+        capacity = nodes * max_cores
+        if allocated > capacity:
+            raise InterfaceError(
+                "RESOURCE_ALLOCATION_OVERSUBSCRIBED",
+                f"Requested Slurm CPU allocation is {allocated} cores "
+                f"({ntasks} ntasks × {cpus_per_task} cpus_per_task), "
+                f"exceeding the local profile capacity of {capacity} cores "
+                f"({nodes} nodes × {max_cores} cores_per_node)",
+                EXIT_BLOCKED,
+                {"allocated_cores": allocated, "profile_capacity_cores": capacity},
+            )
+    return allocated
+
+
+def _memory_bytes(raw: Any, field_name: str, *, error_code: str) -> int:
+    if not isinstance(raw, str) or any(c in raw for c in "\\r\\n\\x00"):
+        raise InterfaceError(error_code, f"{field_name} must be a Slurm memory value such as 16G", EXIT_INVALID)
+    match = re.fullmatch(r"([1-9][0-9]*)([KMGTP]?)", raw.strip(), re.IGNORECASE)
+    if not match:
+        raise InterfaceError(error_code, f"{field_name} must be a positive integer with an optional K/M/G/T/P unit", EXIT_INVALID)
+    amount = int(match.group(1))
+    unit = (match.group(2) or "M").upper()
+    powers = {"K": 1, "M": 2, "G": 3, "T": 4, "P": 5}
+    return amount * (1024 ** powers[unit])
+
+
+def apply_resource_overrides(profile: dict[str, Any], overrides: Any) -> dict[str, Any]:
+    """Apply only Pipeline's resource-reduction hints beneath a local profile ceiling."""
+    if overrides is None:
+        return dict(profile)
+    if not isinstance(overrides, dict):
+        raise InterfaceError("RESOURCE_OVERRIDES_INVALID", "package.resource_overrides must be an object", EXIT_INVALID)
+    allowed = {"ntasks", "cpus_per_task", "memory"}
+    unknown = sorted(set(overrides) - allowed)
+    if unknown:
+        raise InterfaceError(
+            "RESOURCE_OVERRIDE_NOT_ALLOWED",
+            "Only ntasks, cpus_per_task and memory may be overridden; "
+            f"unsupported fields: {', '.join(str(x) for x in unknown)}",
+            EXIT_BLOCKED,
+        )
+    ceiling = validate_resources(profile)
+    effective = dict(ceiling)
+    for field in ("ntasks", "cpus_per_task"):
+        if field not in overrides:
+            continue
+        requested = _positive_resource_integer(
+            overrides[field], field, error_code="RESOURCE_OVERRIDES_INVALID"
+        )
+        if requested > ceiling[field]:
+            raise InterfaceError(
+                "RESOURCE_OVERRIDE_EXCEEDS_PROFILE",
+                f"resource_overrides.{field}={requested} exceeds the local profile limit {ceiling[field]}",
+                EXIT_BLOCKED,
+                {"field": field, "requested": requested, "profile_limit": ceiling[field]},
+            )
+        effective[field] = requested
+    if "memory" in overrides:
+        requested_memory = overrides["memory"]
+        requested_bytes = _memory_bytes(
+            requested_memory, "resource_overrides.memory", error_code="RESOURCE_OVERRIDES_INVALID"
+        )
+        profile_bytes = _memory_bytes(
+            ceiling["memory"], "local profile memory", error_code="INVALID_RESOURCE_PROFILE"
+        )
+        if requested_bytes > profile_bytes:
+            raise InterfaceError(
+                "RESOURCE_OVERRIDE_EXCEEDS_PROFILE",
+                f"resource_overrides.memory={requested_memory} exceeds the local profile limit {ceiling['memory']}",
+                EXIT_BLOCKED,
+                {"field": "memory", "requested": requested_memory, "profile_limit": ceiling["memory"]},
+            )
+        effective["memory"] = requested_memory.strip()
+    return validate_resources(effective)
+
+
 def validate_resources(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise InterfaceError("RESOURCE_PROFILE_REQUIRED", "package.resource_profile is required", EXIT_INVALID)
@@ -497,13 +604,12 @@ def validate_resources(raw: Any) -> dict[str, Any]:
     if missing:
         raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", f"Missing resource fields: {', '.join(missing)}", EXIT_INVALID)
     for key in ("nodes", "ntasks", "cpus_per_task"):
-        try:
-            value = int(out[key])
-        except (TypeError, ValueError) as exc:
-            raise InterfaceError("INVALID_RESOURCE_PROFILE", f"{key} must be a positive integer", EXIT_INVALID) from exc
-        if value < 1:
-            raise InterfaceError("INVALID_RESOURCE_PROFILE", f"{key} must be a positive integer", EXIT_INVALID)
-        out[key] = value
+        out[key] = _positive_resource_integer(out[key], key)
+    if out.get("max_cores_per_node") is not None:
+        out["max_cores_per_node"] = _positive_resource_integer(
+            out["max_cores_per_node"], "max_cores_per_node"
+        )
+    _validate_cpu_allocation(out)
     for key in ("partition", "memory"):
         if not isinstance(out[key], str) or not out[key].strip() or any(c in out[key] for c in "\r\n\x00"):
             raise InterfaceError("INVALID_RESOURCE_PROFILE", f"{key} must be a non-empty single-line string", EXIT_INVALID)
@@ -794,6 +900,27 @@ def validate_batch_script(script: str, resources: dict[str, Any]) -> None:
                 raise InterfaceError("SBATCH_DIRECTIVE_MISMATCH", f"Batch script --{key} must match the approved resource profile", EXIT_BLOCKED)
         elif vals:
             raise InterfaceError("UNAPPROVED_SBATCH_DIRECTIVE", f"Batch script contains --{key} but resource_profile does not approve it", EXIT_BLOCKED)
+    # Check the allocation independently of profile parsing so this gate also
+    # protects callers that validate a rendered/staged script directly.
+    _validate_cpu_allocation(resources)
+    thread_exports = {
+        "OMP_NUM_THREADS": str(resources["cpus_per_task"]),
+        "OPENBLAS_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "BLIS_NUM_THREADS": "1",
+    }
+    for variable, expected in thread_exports.items():
+        found = re.findall(
+            rf"^\\s*export\\s+{re.escape(variable)}\\s*=\\s*([0-9]+)\\s*$",
+            script,
+            re.MULTILINE,
+        )
+        if found != [expected]:
+            raise InterfaceError(
+                "SBATCH_THREAD_EXPORT_MISMATCH",
+                f"Batch script must export {variable}={expected} exactly once",
+                EXIT_BLOCKED,
+            )
     # Duplicates and unknown privacy-sensitive directives fail closed.
     if any(len(values) != 1 for values in directives.values()):
         raise InterfaceError("DUPLICATE_SBATCH_DIRECTIVE", "Every SBATCH directive must appear at most once", EXIT_BLOCKED)
@@ -887,6 +1014,10 @@ def render_batch_script(package: dict[str, Any]) -> str:
     setup.extend([
         "source /public1/soft/modules/module.sh",
         "module load " + shlex.quote(resources["module"]),
+        f"export OMP_NUM_THREADS={resources['cpus_per_task']}",
+        "export OPENBLAS_NUM_THREADS=1",
+        "export MKL_NUM_THREADS=1",
+        "export BLIS_NUM_THREADS=1",
         command_line,
     ])
     script = "\n".join(directives + [""] + setup) + "\n"
