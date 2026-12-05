@@ -30,6 +30,13 @@
         "collect"
       ]
     },
+    "authorization_source": {
+      "enum": [
+        "USER_SUPPLIED",
+        "backend_existing_user_authorization"
+      ],
+      "description": "Both values identify use of the backend's already-persisted USER_SUPPLIED authorization receipt."
+    },
     "invocation_id": {
       "type": "string",
       "minLength": 1
@@ -93,8 +100,11 @@
               "minLength": 1
             },
             "authorization_source": {
-              "const": "USER_SUPPLIED",
-              "description": "Optional explicit source marker; BeiLong submit supports only its existing persisted USER_SUPPLIED authorization receipt."
+              "enum": [
+                "USER_SUPPLIED",
+                "backend_existing_user_authorization"
+              ],
+              "description": "Both values identify use of the backend's already-persisted USER_SUPPLIED authorization receipt."
             },
             "authorization_digest": {
               "type": "string",
