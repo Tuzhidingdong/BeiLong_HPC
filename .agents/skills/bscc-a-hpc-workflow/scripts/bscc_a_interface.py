@@ -28,6 +28,7 @@ from typing import Any
 CONTRACT_ID = "pipeline-hpc-call"
 CONTRACT_VERSION = "1.0.0"
 BACKEND_ID = "beilong"
+AUTHORIZATION_SOURCE_VALUES = frozenset({"USER_SUPPLIED", "backend_existing_user_authorization"})
 INTERFACE_VERSION = "1.0.0"
 WORKFLOW_REVISION = "bscc-a-hpc-workflow@callable-1.0.0"
 REMOTE_ROOT = "/public1/home/sc50837/wcl"
@@ -78,6 +79,45 @@ class InterfaceError(Exception):
         self.code = code
         self.exit_code = exit_code
         self.details = details
+
+
+def resolve_authorization_source(
+    request: dict[str, Any], authorization: dict[str, Any] | None
+) -> tuple[bool, str | None]:
+    """Validate top-level and nested source aliases without weakening receipt checks."""
+    top_present = "authorization_source" in request
+    nested_present = isinstance(authorization, dict) and "authorization_source" in authorization
+    top_value = request.get("authorization_source")
+    nested_value = authorization.get("authorization_source") if nested_present else None
+
+    if top_present and (
+        not isinstance(top_value, str) or top_value not in AUTHORIZATION_SOURCE_VALUES
+    ):
+        raise InterfaceError(
+            "AUTHORIZATION_SOURCE_INVALID",
+            "authorization_source must be USER_SUPPLIED or backend_existing_user_authorization",
+            EXIT_BLOCKED,
+        )
+    if nested_present and (
+        not isinstance(nested_value, str) or nested_value not in AUTHORIZATION_SOURCE_VALUES
+    ):
+        raise InterfaceError(
+            "AUTHORIZATION_SOURCE_INVALID",
+            "authorization.authorization_source must be USER_SUPPLIED or backend_existing_user_authorization",
+            EXIT_BLOCKED,
+        )
+    if top_present and nested_present and top_value != nested_value:
+        raise InterfaceError(
+            "AUTHORIZATION_SOURCE_INVALID",
+            "Top-level authorization_source conflicts with authorization.authorization_source",
+            EXIT_BLOCKED,
+        )
+
+    if nested_present:
+        return True, nested_value
+    if top_present:
+        return True, top_value
+    return False, None
 
 
 def opaque_reference(prefix: str, seed: str) -> str:
@@ -482,9 +522,12 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
         internal["claimed_package_sha256"] = shared.get("package_sha256")
 
     auth = shared.get("authorization")
+    if auth is not None and not isinstance(auth, dict):
+        raise InterfaceError("INVALID_AUTHORIZATION", "authorization must be an object", EXIT_INVALID)
+    source_present, source_value = resolve_authorization_source(
+        shared, auth if isinstance(auth, dict) else None
+    )
     if auth is not None:
-        if not isinstance(auth, dict):
-            raise InterfaceError("INVALID_AUTHORIZATION", "authorization must be an object", EXIT_INVALID)
         execution_authorization = {
             "authorization_ref": auth.get("authorization_ref"),
             "authorization_digest": auth.get("authorization_digest"),
@@ -492,9 +535,12 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
             "calculation_operation": auth.get("calculation_operation"),
             "receipt": auth.get("receipt"),
         }
-        if "authorization_source" in auth:
-            execution_authorization["authorization_source"] = auth["authorization_source"]
+        if source_present:
+            execution_authorization["authorization_source"] = source_value
         internal["execution_authorization"] = execution_authorization
+    elif source_present:
+        # Preserve an optional top-level alias for downstream fail-closed checks.
+        internal["execution_authorization"] = {"authorization_source": source_value}
     internal["package_sha256"] = shared.get("package_sha256")
     return internal
 
@@ -1892,7 +1938,7 @@ def do_prepare(request: dict[str, Any], package: dict[str, Any]) -> dict[str, An
 
 
 def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> None:
-    """Verify Pipeline's existing USER_SUPPLIED authorization record and exact case binding.
+    """Verify Pipeline's persisted USER_SUPPLIED authorization record and exact case binding.
 
     The record's actor field is explicitly a declared local identity, not a
     cryptographically authenticated person. This verifier checks the existing
@@ -1900,14 +1946,11 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     binding; it does not invent a second authorization mechanism.
     """
     auth = request.get("execution_authorization")
+    source_present, _source_value = resolve_authorization_source(
+        request, auth if isinstance(auth, dict) else None
+    )
     if not isinstance(auth, dict):
         raise InterfaceError("EXECUTION_AUTHORIZATION_REQUIRED", "submit requires the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)
-    if "authorization_source" in auth and auth.get("authorization_source") != "USER_SUPPLIED":
-        raise InterfaceError(
-            "AUTHORIZATION_SOURCE_INVALID",
-            "authorization.authorization_source must identify the existing USER_SUPPLIED authorization source",
-            EXIT_BLOCKED,
-        )
     ref = auth.get("authorization_ref")
     if not isinstance(ref, str) or not ref.strip():
         raise InterfaceError("AUTHORIZATION_REFERENCE_REQUIRED", "authorization_ref must identify the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)
