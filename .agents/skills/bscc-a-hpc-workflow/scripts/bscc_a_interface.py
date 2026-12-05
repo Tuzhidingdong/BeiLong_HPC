@@ -534,7 +534,7 @@ def _validate_cpu_allocation(resources: dict[str, Any]) -> int:
 
 
 def _memory_bytes(raw: Any, field_name: str, *, error_code: str) -> int:
-    if not isinstance(raw, str) or any(c in raw for c in "\\r\\n\\x00"):
+    if not isinstance(raw, str) or any(c in raw for c in "\r\n\x00"):
         raise InterfaceError(error_code, f"{field_name} must be a Slurm memory value such as 16G", EXIT_INVALID)
     match = re.fullmatch(r"([1-9][0-9]*)([KMGTP]?)", raw.strip(), re.IGNORECASE)
     if not match:
@@ -911,7 +911,7 @@ def validate_batch_script(script: str, resources: dict[str, Any]) -> None:
     }
     for variable, expected in thread_exports.items():
         found = re.findall(
-            rf"^\\s*export\\s+{re.escape(variable)}\\s*=\\s*([0-9]+)\\s*$",
+            rf"^\s*export\s+{re.escape(variable)}\s*=\s*([0-9]+)\s*$",
             script,
             re.MULTILINE,
         )
