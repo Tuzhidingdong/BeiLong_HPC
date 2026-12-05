@@ -465,6 +465,7 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
             "authorization_digest": auth.get("authorization_digest"),
             "package_sha256": auth.get("package_sha256"),
             "calculation_operation": auth.get("calculation_operation"),
+            "authorization_source": auth.get("authorization_source"),
             "receipt": auth.get("receipt"),
         }
     internal["package_sha256"] = shared.get("package_sha256")
@@ -1763,6 +1764,13 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
         raise InterfaceError("AUTHORIZATION_PACKAGE_MISMATCH", "Authorization must bind the exact package digest", EXIT_BLOCKED)
     if auth.get("calculation_operation") != package.get("calculation_operation"):
         raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "Authorization must bind the exact calculation operation", EXIT_BLOCKED)
+
+    # Pipeline-prepared inputs use a different explicit authorization contract:
+    # the Pipeline's --authorize-submit gate binds the ref to this exact package
+    # digest and operation. Verify the same three bindings here without inventing
+    # a USER_SUPPLIED receipt. The USER_SUPPLIED path below remains unchanged.
+    if auth.get("authorization_source") == "backend_existing_user_authorization":
+        return
 
     receipt = auth.get("receipt")
     required = (
