@@ -113,9 +113,35 @@ Required common fields are:
 
 Each `package.inputs[]` descriptor contains a local path, SHA-256, role, and (where assigned) Artifact ID and format. Each `package.dependencies[]` descriptor contains the dependency reference, SHA-256, role, relative name and local path.
 
-The local paths are passed only between local processes on the same workstation. The BeiLong executable verifies every file is a regular non-symlink file, recalculates its SHA-256 and byte size, preserves its relative directory layout under a newly allocated opaque remote run directory, and verifies the remotely staged bytes. Pipeline does not send a Slurm script, account/QoS, SSH alias/config, cluster path or raw resource values.
+The local paths are passed only between local processes on the same workstation. The BeiLong executable verifies every file is a regular non-symlink file, recalculates its SHA-256 and byte size, preserves its relative directory layout under a newly allocated opaque remote run directory, and verifies the remotely staged bytes. Pipeline does not send a Slurm script, SSH alias/config, cluster path, partition/account/QoS/GRES, or arbitrary Slurm directives. It may attach only the bounded `package.resource_overrides` resource-reduction hints documented below; BeiLong resolves all effective values from its local profile.
 
 The requested output list contains output identifiers. The local BeiLong resource profile maps each allowed identifier to its remote relative path, Artifact format and role.
+
+### Controlled resource reductions
+
+A calculation package may optionally include:
+
+```json
+{
+  "resource_overrides": {
+    "ntasks": 8,
+    "cpus_per_task": 1,
+    "memory": "16G"
+  }
+}
+```
+
+The request schema is a strict whitelist: only `ntasks`, `cpus_per_task` and `memory` are accepted. Each requested value may stay at or below the matching value in the selected local profile; values above that ceiling are blocked. Memory is compared after normalizing Slurm K/M/G/T/P units. Empty objects are harmless; unknown keys such as `partition`, `nodes`, `account`, `qos`, `gres`, SSH settings or paths are rejected. Resource overrides are not accepted for `validate_input`.
+
+A local resource profile may declare an optional positive integer `max_cores_per_node` (for example, `64` only when that partition's node type is locally verified to have 64 cores). When present, BeiLong rejects any allocation where:
+
+```text
+ntasks × cpus_per_task > nodes × max_cores_per_node
+```
+
+When that optional cap is absent, positive-integer resource fields are still required, and the rendered script must export `OMP_NUM_THREADS` to exactly `cpus_per_task`. The script always pins `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS` and `BLIS_NUM_THREADS` to `1`. These limits are validated both during resource normalization and again against the final batch script before staging/submission.
+
+The override hint does not alter Pipeline's immutable package digest projection. The effective profile, including the reduced resource values, is hashed into the BeiLong backend manifest and is therefore bound to prepare/submit idempotency checks. It cannot change SSH routing, partition, node count, account, QoS, GRES, module, executable or launch command.
 
 ### Canonical immutable package digest
 
