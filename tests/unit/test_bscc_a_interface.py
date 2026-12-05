@@ -315,6 +315,17 @@ class CallableInterfaceTests(unittest.TestCase):
                 )
         self.assertEqual(error.exception.code, "RESOURCE_OVERRIDES_CONFLICT")
 
+    def test_identical_request_and_package_resource_overrides_are_accepted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            package = self._normalized_resource_override_package(
+                Path(temp),
+                {"ntasks": 8, "memory": "16G"},
+                request_level=True,
+                package_overrides={"ntasks": 8, "memory": "16G"},
+            )
+        self.assertEqual(package["resource_profile"]["ntasks"], 8)
+        self.assertEqual(package["resource_profile"]["memory"], "16G")
+
     def test_request_level_resource_override_cpu_product_and_field_limits_fail_closed(self):
         with tempfile.TemporaryDirectory() as temp:
             with self.assertRaises(api.InterfaceError) as product_error:
@@ -1051,6 +1062,7 @@ The offending line contained confidential coordinates
             request = {
                 "execution_authorization": {
                     "authorization_ref": "usa-test-exact-case",
+                    "authorization_source": "USER_SUPPLIED",
                     "authorization_digest": authorization_digest,
                     "package_sha256": parent_digest,
                     "calculation_operation": "cp2k.geo_opt",
