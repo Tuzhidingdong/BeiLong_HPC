@@ -1087,7 +1087,7 @@ The offending line contained confidential coordinates
             }
             vibration_deck = Path(temp) / "Cu13_vibrational.inp"
             vibration_deck.write_text(
-                "&GLOBAL\\n RUN_TYPE VIBRATIONAL_ANALYSIS\\n&END GLOBAL\\n",
+                "&GLOBAL\n RUN_TYPE VIBRATIONAL_ANALYSIS\n&END GLOBAL\n",
                 encoding="utf-8",
             )
             vibration_sha = api.sha256_file(vibration_deck)
@@ -1101,7 +1101,7 @@ The offending line contained confidential coordinates
 
             mismatched_deck = Path(temp) / "Cu13_vibrational_wrong_run_type.inp"
             mismatched_deck.write_text(
-                "&GLOBAL\\n RUN_TYPE GEO_OPT\\n&END GLOBAL\\n",
+                "&GLOBAL\n RUN_TYPE GEO_OPT\n&END GLOBAL\n",
                 encoding="utf-8",
             )
             mismatched_case = {
