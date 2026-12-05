@@ -1085,6 +1085,32 @@ The offending line contained confidential coordinates
                     "cp2k_executable_sha256": executable_sha,
                 },
             }
+            vibration_deck = Path(temp) / "Cu13_vibrational.inp"
+            vibration_deck.write_text(
+                "&GLOBAL\\n RUN_TYPE VIBRATIONAL_ANALYSIS\\n&END GLOBAL\\n",
+                encoding="utf-8",
+            )
+            vibration_sha = api.sha256_file(vibration_deck)
+            vibration_case = {
+                **case,
+                "case_id": "Cu13-vibrational",
+                "workflow_operation": "cp2k.vibrational_analysis",
+                "run_type": "VIBRATIONAL_ANALYSIS",
+                "deck_sha256": vibration_sha,
+            }
+
+            mismatched_deck = Path(temp) / "Cu13_vibrational_wrong_run_type.inp"
+            mismatched_deck.write_text(
+                "&GLOBAL\\n RUN_TYPE GEO_OPT\\n&END GLOBAL\\n",
+                encoding="utf-8",
+            )
+            mismatched_case = {
+                **vibration_case,
+                "case_id": "Cu13-vibrational-wrong-run-type",
+                "run_type": "GEO_OPT",
+                "deck_sha256": api.sha256_file(mismatched_deck),
+            }
+            cases = [case, vibration_case, mismatched_case]
             resources = {"profile": resource_profile}
             report_payload = {
                 "status": "READY_FOR_USER_CONFIRMATION",
@@ -1093,7 +1119,7 @@ The offending line contained confidential coordinates
                 "target_cp2k_version": "2025.2",
                 "structure": {"sha256": "d" * 64},
                 "structure_target_id": "target-cu13",
-                "cases": [case],
+                "cases": cases,
             }
             report_digest = api.sha256_bytes(api.canonical_json(report_payload))
             report = {**report_payload, "report_digest": report_digest}
@@ -1114,10 +1140,13 @@ The offending line contained confidential coordinates
                     "sha256": executable_sha,
                 },
                 "cases": [{
-                    "case_id": "Cu13-M2",
-                    "deck_sha256": deck_sha,
-                    "dependency_sha256": [basis_sha],
-                }],
+                    "case_id": str(item["case_id"]),
+                    "deck_sha256": str(item["deck_sha256"]),
+                    "dependency_sha256": sorted(
+                        str(dep.get("sha256") or "") for dep in item.get("dependencies", [])
+                        if isinstance(dep, dict)
+                    ),
+                } for item in cases],
             }
             authorization_payload = {
                 "schema_version": "user-supplied/1.0",
@@ -1175,6 +1204,52 @@ The offending line contained confidential coordinates
                     },
                 },
             }
+            def vibrational_authorization(case_entry, deck_path):
+                vibrational_package = {
+                    "package_sha256": "e" * 64,
+                    "parent_package_sha256": parent_digest,
+                    "calculation_operation": "cp2k.vibrational_analysis",
+                    "resource_profile_id": resource_profile,
+                    "files": [
+                        {
+                            "role": "primary_input",
+                            "sha256": case_entry["deck_sha256"],
+                            "local_path": str(deck_path),
+                        },
+                        {
+                            "role": "BASIS_MOLOPT",
+                            "sha256": basis_sha,
+                            "local_path": str(basis),
+                        },
+                    ],
+                }
+                vibration_auth = dict(request["execution_authorization"])
+                vibration_auth["authorization_source"] = "USER_SUPPLIED"
+                vibration_auth["calculation_operation"] = "cp2k.vibrational_analysis"
+                vibration_auth["receipt"] = dict(vibration_auth["receipt"])
+                vibration_auth["receipt"].update({
+                    "case_id": case_entry["case_id"],
+                    "deck_sha256": case_entry["deck_sha256"],
+                })
+                return {"execution_authorization": vibration_auth}, vibrational_package
+
+            # A fully digest-bound VIBRATIONAL_ANALYSIS case is accepted.
+            valid_vibration_request, valid_vibration_package = vibrational_authorization(
+                vibration_case, vibration_deck
+            )
+            with mock.patch.object(api.sys, "stdin", None):
+                api.verify_authorization(valid_vibration_request, valid_vibration_package)
+
+            # The same operation with a GEO_OPT deck fails closed at the strict
+            # operation-to-RUN_TYPE binding; all receipt and dependency evidence is valid.
+            mismatched_vibration_request, mismatched_vibration_package = vibrational_authorization(
+                mismatched_case, mismatched_deck
+            )
+            with mock.patch.object(api.sys, "stdin", None):
+                with self.assertRaises(api.InterfaceError) as run_type_error:
+                    api.verify_authorization(mismatched_vibration_request, mismatched_vibration_package)
+            self.assertEqual(run_type_error.exception.code, "AUTHORIZATION_RUN_TYPE_MISMATCH")
+
             # Both public source spellings resolve to this same persisted USER_SUPPLIED
             # receipt; the alias never changes or bypasses any digest/binding checks.
             with mock.patch.object(api.sys, "stdin", None):
