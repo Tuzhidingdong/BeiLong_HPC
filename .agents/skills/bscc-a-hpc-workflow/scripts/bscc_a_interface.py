@@ -2107,6 +2107,7 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     expected_run_type = {
         "cp2k.geo_opt": "GEO_OPT",
         "cp2k.energy": "ENERGY",
+        "cp2k.vibrational_analysis": "VIBRATIONAL_ANALYSIS",
     }.get(str(package.get("calculation_operation")))
     if not expected_run_type or str(selected.get("run_type") or "").upper() != expected_run_type:
         raise InterfaceError("AUTHORIZATION_RUN_TYPE_MISMATCH", "Selected deck run type is not authorized for this calculation operation", EXIT_BLOCKED)
