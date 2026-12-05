@@ -951,11 +951,13 @@ The offending line contained confidential coordinates
                 remote_submit.assert_called_once()
 
     def test_authorization_source_must_match_supported_user_supplied_flow(self):
-        request = {"execution_authorization": {"authorization_source": "UNTRUSTED"}}
         package = {"package_sha256": "a" * 64, "calculation_operation": "cp2k.geo_opt"}
-        with self.assertRaises(api.InterfaceError) as error:
-            api.verify_authorization(request, package)
-        self.assertEqual(error.exception.code, "AUTHORIZATION_SOURCE_INVALID")
+        for source in ("UNTRUSTED", None):
+            with self.subTest(source=source):
+                request = {"execution_authorization": {"authorization_source": source}}
+                with self.assertRaises(api.InterfaceError) as error:
+                    api.verify_authorization(request, package)
+                self.assertEqual(error.exception.code, "AUTHORIZATION_SOURCE_INVALID")
 
     def test_authorization_must_bind_exact_digest_and_operation(self):
         package = {"package_sha256": "a"*64, "calculation_operation": "cp2k.geo_opt"}

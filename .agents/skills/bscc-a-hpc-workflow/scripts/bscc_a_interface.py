@@ -485,14 +485,16 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
     if auth is not None:
         if not isinstance(auth, dict):
             raise InterfaceError("INVALID_AUTHORIZATION", "authorization must be an object", EXIT_INVALID)
-        internal["execution_authorization"] = {
+        execution_authorization = {
             "authorization_ref": auth.get("authorization_ref"),
-            "authorization_source": auth.get("authorization_source"),
             "authorization_digest": auth.get("authorization_digest"),
             "package_sha256": auth.get("package_sha256"),
             "calculation_operation": auth.get("calculation_operation"),
             "receipt": auth.get("receipt"),
         }
+        if "authorization_source" in auth:
+            execution_authorization["authorization_source"] = auth["authorization_source"]
+        internal["execution_authorization"] = execution_authorization
     internal["package_sha256"] = shared.get("package_sha256")
     return internal
 
@@ -1900,8 +1902,7 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     auth = request.get("execution_authorization")
     if not isinstance(auth, dict):
         raise InterfaceError("EXECUTION_AUTHORIZATION_REQUIRED", "submit requires the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)
-    authorization_source = auth.get("authorization_source")
-    if authorization_source is not None and authorization_source != "USER_SUPPLIED":
+    if "authorization_source" in auth and auth.get("authorization_source") != "USER_SUPPLIED":
         raise InterfaceError(
             "AUTHORIZATION_SOURCE_INVALID",
             "authorization.authorization_source must identify the existing USER_SUPPLIED authorization source",
