@@ -363,12 +363,28 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
         profile = profiles[profile_id]
         if not isinstance(profile, dict):
             raise InterfaceError("BACKEND_CONFIG_INVALID", f"Resource profile {profile_id!r} must be an object", EXIT_BLOCKED)
-        resource_overrides = package.get("resource_overrides")
-        if resource_overrides is not None:
-            if operation == "validate_input":
+        package_has_overrides = "resource_overrides" in package
+        request_has_overrides = "resource_overrides" in shared
+        package_overrides = package.get("resource_overrides")
+        request_overrides = shared.get("resource_overrides")
+        if package_has_overrides and request_has_overrides and package_overrides != request_overrides:
+            raise InterfaceError(
+                "RESOURCE_OVERRIDES_CONFLICT",
+                "Request-level resource_overrides must exactly match package.resource_overrides when both are supplied",
+                EXIT_INVALID,
+            )
+        if operation == "validate_input" and (package_has_overrides or request_has_overrides):
+            raise InterfaceError(
+                "RESOURCE_OVERRIDES_NOT_APPLICABLE",
+                "resource_overrides apply only to prepare/submit calculation packages, not validate_input",
+                EXIT_INVALID,
+            )
+        if request_has_overrides or package_has_overrides:
+            resource_overrides = request_overrides if request_has_overrides else package_overrides
+            if resource_overrides is None:
                 raise InterfaceError(
-                    "RESOURCE_OVERRIDES_NOT_APPLICABLE",
-                    "resource_overrides apply only to calculation packages, not validate_input",
+                    "RESOURCE_OVERRIDES_INVALID",
+                    "resource_overrides must be an object when supplied",
                     EXIT_INVALID,
                 )
             profile = apply_resource_overrides(profile, resource_overrides)
@@ -471,6 +487,7 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
             raise InterfaceError("INVALID_AUTHORIZATION", "authorization must be an object", EXIT_INVALID)
         internal["execution_authorization"] = {
             "authorization_ref": auth.get("authorization_ref"),
+            "authorization_source": auth.get("authorization_source"),
             "authorization_digest": auth.get("authorization_digest"),
             "package_sha256": auth.get("package_sha256"),
             "calculation_operation": auth.get("calculation_operation"),
@@ -550,7 +567,7 @@ def apply_resource_overrides(profile: dict[str, Any], overrides: Any) -> dict[st
     if overrides is None:
         return dict(profile)
     if not isinstance(overrides, dict):
-        raise InterfaceError("RESOURCE_OVERRIDES_INVALID", "package.resource_overrides must be an object", EXIT_INVALID)
+        raise InterfaceError("RESOURCE_OVERRIDES_INVALID", "resource_overrides must be an object", EXIT_INVALID)
     allowed = {"ntasks", "cpus_per_task", "memory"}
     unknown = sorted(set(overrides) - allowed)
     if unknown:
@@ -1883,6 +1900,13 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     auth = request.get("execution_authorization")
     if not isinstance(auth, dict):
         raise InterfaceError("EXECUTION_AUTHORIZATION_REQUIRED", "submit requires the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)
+    authorization_source = auth.get("authorization_source")
+    if authorization_source is not None and authorization_source != "USER_SUPPLIED":
+        raise InterfaceError(
+            "AUTHORIZATION_SOURCE_INVALID",
+            "authorization.authorization_source must identify the existing USER_SUPPLIED authorization source",
+            EXIT_BLOCKED,
+        )
     ref = auth.get("authorization_ref")
     if not isinstance(ref, str) or not ref.strip():
         raise InterfaceError("AUTHORIZATION_REFERENCE_REQUIRED", "authorization_ref must identify the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)

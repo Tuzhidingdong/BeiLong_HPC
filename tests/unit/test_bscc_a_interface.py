@@ -37,6 +37,7 @@ class CallableInterfaceTests(unittest.TestCase):
         }
         authorization = {
             "authorization_ref": "usa-test",
+            "authorization_source": "USER_SUPPLIED",
             "authorization_digest": "b" * 64,
             "package_sha256": "a" * 64,
             "calculation_operation": "cp2k.geo_opt",
@@ -54,6 +55,7 @@ class CallableInterfaceTests(unittest.TestCase):
         ):
             internal = api.normalize_shared_request(request)
         self.assertEqual(internal["execution_authorization"]["authorization_digest"], "b" * 64)
+        self.assertEqual(internal["execution_authorization"]["authorization_source"], "USER_SUPPLIED")
         self.assertEqual(internal["execution_authorization"]["receipt"], receipt)
 
     def test_request_rejects_wrong_backend_and_contract_version(self):
@@ -163,7 +165,16 @@ class CallableInterfaceTests(unittest.TestCase):
         self.assertNotEqual(api.contract_package_digest(first), api.contract_package_digest(second))
 
 
-    def _normalized_resource_override_package(self, root: Path, overrides: dict):
+    def _normalized_resource_override_package(
+        self,
+        root: Path,
+        overrides: dict,
+        *,
+        operation: str = "prepare",
+        request_level: bool = False,
+        package_overrides: dict | None = None,
+        profile_updates: dict | None = None,
+    ):
         profile = self._sample_profile()
         profile.update({
             "max_cores_per_node": 64,
@@ -174,6 +185,8 @@ class CallableInterfaceTests(unittest.TestCase):
             },
             "outputs": {},
         })
+        if profile_updates:
+            profile.update(profile_updates)
         config_path = api.callable_config_path(root)
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(
@@ -186,7 +199,6 @@ class CallableInterfaceTests(unittest.TestCase):
             "package_id": "pkg-resource-override-test",
             "calculation_operation": "cp2k.geo_opt",
             "resource_profile": "beilong-cpu",
-            "resource_overrides": overrides,
             "inputs": [{
                 "artifact_id": "artifact-input",
                 "sha256": api.sha256_file(deck),
@@ -201,13 +213,19 @@ class CallableInterfaceTests(unittest.TestCase):
             "contract_id": api.CONTRACT_ID,
             "contract_version": api.CONTRACT_VERSION,
             "backend_id": api.BACKEND_ID,
-            "operation": "prepare",
+            "operation": operation,
             "invocation_id": "inv-resource-override",
             "idempotency_key": "idem-resource-override",
             "pipeline_reference": {"task_id": "task-resource-override"},
             "package": shared_package,
             "package_sha256": api.contract_package_digest(shared_package),
         }
+        if request_level:
+            request["resource_overrides"] = overrides
+            if package_overrides is not None:
+                shared_package["resource_overrides"] = package_overrides
+        else:
+            shared_package["resource_overrides"] = overrides
         with mock.patch.object(api, "installed_project_root", return_value=root):
             internal = api.normalize_shared_request(request)
             return api.validate_package(internal)
@@ -265,6 +283,69 @@ class CallableInterfaceTests(unittest.TestCase):
             self.assertIn("#SBATCH --cpus-per-task=1", script)
             self.assertIn("#SBATCH --mem=16G", script)
             self.assertIn("export OMP_NUM_THREADS=1", script)
+
+    def test_request_level_resource_overrides_are_applied_for_prepare_and_submit(self):
+        for operation in ("prepare", "submit"):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as temp:
+                package = self._normalized_resource_override_package(
+                    Path(temp),
+                    {"ntasks": 8, "cpus_per_task": 1, "memory": "16G"},
+                    operation=operation,
+                    request_level=True,
+                )
+                resources = package["resource_profile"]
+                self.assertEqual(resources["ntasks"], 8)
+                self.assertEqual(resources["cpus_per_task"], 1)
+                self.assertEqual(resources["memory"], "16G")
+                script = api.render_batch_script(package)
+                self.assertIn("#SBATCH --ntasks=8", script)
+                self.assertIn("#SBATCH --cpus-per-task=1", script)
+                self.assertIn("#SBATCH --mem=16G", script)
+                self.assertIn("export OMP_NUM_THREADS=1", script)
+                api.validate_batch_script(script, resources)
+
+    def test_request_and_package_resource_override_conflict_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(api.InterfaceError) as error:
+                self._normalized_resource_override_package(
+                    Path(temp),
+                    {"ntasks": 8},
+                    request_level=True,
+                    package_overrides={"ntasks": 16},
+                )
+        self.assertEqual(error.exception.code, "RESOURCE_OVERRIDES_CONFLICT")
+
+    def test_request_level_resource_override_cpu_product_and_field_limits_fail_closed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(api.InterfaceError) as product_error:
+                self._normalized_resource_override_package(
+                    Path(temp),
+                    {"ntasks": 32, "cpus_per_task": 4},
+                    request_level=True,
+                    profile_updates={"ntasks": 64, "cpus_per_task": 4, "max_cores_per_node": 64},
+                )
+            self.assertEqual(product_error.exception.code, "RESOURCE_ALLOCATION_OVERSUBSCRIBED")
+
+        cases = (
+            ({"ntasks": 65}, "RESOURCE_OVERRIDE_EXCEEDS_PROFILE"),
+            ({"cpus_per_task": 2}, "RESOURCE_OVERRIDE_EXCEEDS_PROFILE"),
+            ({"memory": "121G"}, "RESOURCE_OVERRIDE_EXCEEDS_PROFILE"),
+        )
+        for overrides, expected_code in cases:
+            with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as temp:
+                with self.assertRaises(api.InterfaceError) as error:
+                    self._normalized_resource_override_package(
+                        Path(temp), overrides, request_level=True
+                    )
+                self.assertEqual(error.exception.code, expected_code)
+
+    def test_validate_input_rejects_request_level_resource_overrides(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(api.InterfaceError) as error:
+                self._normalized_resource_override_package(
+                    Path(temp), {"ntasks": 8}, operation="validate_input", request_level=True
+                )
+        self.assertEqual(error.exception.code, "RESOURCE_OVERRIDES_NOT_APPLICABLE")
 
     def test_pipeline_resource_overrides_cannot_exceed_profile_or_change_partition(self):
         cases = (
@@ -857,6 +938,13 @@ The offending line contained confidential coordinates
                     reconciled = api.do_reconcile(reconcile_request)
                 self.assertEqual(reconciled["state"], "SUBMISSION_UNKNOWN")
                 remote_submit.assert_called_once()
+
+    def test_authorization_source_must_match_supported_user_supplied_flow(self):
+        request = {"execution_authorization": {"authorization_source": "UNTRUSTED"}}
+        package = {"package_sha256": "a" * 64, "calculation_operation": "cp2k.geo_opt"}
+        with self.assertRaises(api.InterfaceError) as error:
+            api.verify_authorization(request, package)
+        self.assertEqual(error.exception.code, "AUTHORIZATION_SOURCE_INVALID")
 
     def test_authorization_must_bind_exact_digest_and_operation(self):
         package = {"package_sha256": "a"*64, "calculation_operation": "cp2k.geo_opt"}
