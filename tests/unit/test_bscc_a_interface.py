@@ -163,6 +163,147 @@ class CallableInterfaceTests(unittest.TestCase):
         self.assertNotEqual(api.contract_package_digest(first), api.contract_package_digest(second))
 
 
+    def _normalized_resource_override_package(self, root: Path, overrides: dict):
+        profile = self._sample_profile()
+        profile.update({
+            "max_cores_per_node": 64,
+            "application_check": {
+                "stdout": "logs/cp2k.out",
+                "success_marker": "PROGRAM ENDED AT",
+                "expected_outputs": [],
+            },
+            "outputs": {},
+        })
+        config_path = api.callable_config_path(root)
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(
+            json.dumps({"schema_version": 1, "resource_profiles": {"beilong-cpu": profile}}),
+            encoding="utf-8",
+        )
+        deck = root / "input.inp"
+        deck.write_text("&GLOBAL\\n RUN_TYPE GEO_OPT\\n&END GLOBAL\\n", encoding="utf-8")
+        shared_package = {
+            "package_id": "pkg-resource-override-test",
+            "calculation_operation": "cp2k.geo_opt",
+            "resource_profile": "beilong-cpu",
+            "resource_overrides": overrides,
+            "inputs": [{
+                "artifact_id": "artifact-input",
+                "sha256": api.sha256_file(deck),
+                "format_id": "cp2k_input",
+                "role": "primary_input",
+                "local_path": str(deck),
+            }],
+            "dependencies": [],
+            "requested_outputs": [],
+        }
+        request = {
+            "contract_id": api.CONTRACT_ID,
+            "contract_version": api.CONTRACT_VERSION,
+            "backend_id": api.BACKEND_ID,
+            "operation": "prepare",
+            "invocation_id": "inv-resource-override",
+            "idempotency_key": "idem-resource-override",
+            "pipeline_reference": {"task_id": "task-resource-override"},
+            "package": shared_package,
+            "package_sha256": api.contract_package_digest(shared_package),
+        }
+        with mock.patch.object(api, "installed_project_root", return_value=root):
+            internal = api.normalize_shared_request(request)
+            return api.validate_package(internal)
+
+    def test_batch_script_exports_omp_and_single_threaded_blas(self):
+        for ntasks, cpus_per_task in ((64, 1), (8, 4)):
+            with self.subTest(ntasks=ntasks, cpus_per_task=cpus_per_task):
+                profile = self._sample_profile()
+                profile.update({
+                    "ntasks": ntasks,
+                    "cpus_per_task": cpus_per_task,
+                    "max_cores_per_node": 64,
+                })
+                package = self._sample_execution_package()
+                package["resource_profile"] = api.validate_resources(profile)
+                script = api.render_batch_script(package)
+                self.assertIn(f"export OMP_NUM_THREADS={cpus_per_task}", script)
+                self.assertIn("export OPENBLAS_NUM_THREADS=1", script)
+                self.assertIn("export MKL_NUM_THREADS=1", script)
+                self.assertIn("export BLIS_NUM_THREADS=1", script)
+                api.validate_batch_script(script, package["resource_profile"])
+
+    def test_batch_script_rejects_omp_export_mismatch(self):
+        package = self._sample_execution_package()
+        resources = api.validate_resources(package["resource_profile"])
+        package["resource_profile"] = resources
+        script = api.render_batch_script(package)
+        tampered = script.replace("export OMP_NUM_THREADS=1", "export OMP_NUM_THREADS=32")
+        with self.assertRaises(api.InterfaceError) as error:
+            api.validate_batch_script(tampered, resources)
+        self.assertEqual(error.exception.code, "SBATCH_THREAD_EXPORT_MISMATCH")
+
+    def test_resource_validation_rejects_cpu_product_over_node_capacity(self):
+        profile = self._sample_profile()
+        profile.update({"ntasks": 64, "cpus_per_task": 32, "max_cores_per_node": 64})
+        with self.assertRaises(api.InterfaceError) as error:
+            api.validate_resources(profile)
+        self.assertEqual(error.exception.code, "RESOURCE_ALLOCATION_OVERSUBSCRIBED")
+        self.assertIn("2048 cores", str(error.exception))
+        self.assertIn("64 cores", str(error.exception))
+
+    def test_pipeline_resource_overrides_reduce_effective_slurm_request(self):
+        with tempfile.TemporaryDirectory() as temp:
+            package = self._normalized_resource_override_package(
+                Path(temp), {"ntasks": 8, "cpus_per_task": 1, "memory": "16G"}
+            )
+            resources = package["resource_profile"]
+            self.assertEqual(resources["ntasks"], 8)
+            self.assertEqual(resources["cpus_per_task"], 1)
+            self.assertEqual(resources["memory"], "16G")
+            self.assertEqual(resources["partition"], "amd_256")
+            self.assertEqual(resources["nodes"], 1)
+            script = api.render_batch_script(package)
+            self.assertIn("#SBATCH --ntasks=8", script)
+            self.assertIn("#SBATCH --cpus-per-task=1", script)
+            self.assertIn("#SBATCH --mem=16G", script)
+            self.assertIn("export OMP_NUM_THREADS=1", script)
+
+    def test_pipeline_resource_overrides_cannot_exceed_profile_or_change_partition(self):
+        cases = (
+            ({"ntasks": 65}, "RESOURCE_OVERRIDE_EXCEEDS_PROFILE"),
+            ({"cpus_per_task": 2}, "RESOURCE_OVERRIDE_EXCEEDS_PROFILE"),
+            ({"memory": "121G"}, "RESOURCE_OVERRIDE_EXCEEDS_PROFILE"),
+            ({"partition": "another-partition"}, "RESOURCE_OVERRIDE_NOT_ALLOWED"),
+        )
+        for overrides, expected_code in cases:
+            with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as temp:
+                with self.assertRaises(api.InterfaceError) as error:
+                    self._normalized_resource_override_package(Path(temp), overrides)
+                self.assertEqual(error.exception.code, expected_code)
+
+    def test_resource_override_fields_are_excluded_from_pipeline_digest_but_backend_binds_effective_profile(self):
+        base = {
+            "package_id": "pkg-resource-digest",
+            "calculation_operation": "cp2k.geo_opt",
+            "resource_profile": "beilong-cpu",
+            "inputs": [{
+                "artifact_id": "artifact-input",
+                "sha256": "a" * 64,
+                "format_id": "cp2k_input",
+                "role": "primary_input",
+            }],
+            "dependencies": [],
+            "requested_outputs": [],
+        }
+        reduced = dict(base, resource_overrides={"ntasks": 8, "memory": "16G"})
+        self.assertEqual(api.contract_package_digest(base), api.contract_package_digest(reduced))
+        with tempfile.TemporaryDirectory() as baseline_root, tempfile.TemporaryDirectory() as reduced_root:
+            baseline = self._normalized_resource_override_package(Path(baseline_root), {})
+            effective = self._normalized_resource_override_package(Path(reduced_root), reduced["resource_overrides"])
+            self.assertNotEqual(
+                baseline["backend_profile_sha256"],
+                effective["backend_profile_sha256"],
+                "the effective local resource profile must bind the override into BeiLong's backend manifest",
+            )
+
     def _sample_profile(self):
         return {
             "partition": "amd_256",

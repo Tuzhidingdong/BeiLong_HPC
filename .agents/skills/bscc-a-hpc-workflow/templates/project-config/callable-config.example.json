@@ -1,5 +1,13 @@
 {
-  "$schema":"https://json-schema.org/draft/2020-12/schema",
-  "schema_version":1,
-  "resource_profiles":{}
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schema_version": 1,
+  "resource_profiles": {},
+  "_documentation": {
+    "max_cores_per_node": "Optional positive integer on each local resource profile; set only from verified partition node topology (for example, 64 for a verified 64-core node). When present, ntasks * cpus_per_task must not exceed nodes * max_cores_per_node.",
+    "resource_overrides": {
+      "allowed_package_fields": ["ntasks", "cpus_per_task", "memory"],
+      "example": {"ntasks": 8, "cpus_per_task": 1, "memory": "16G"},
+      "policy": "Each override may only reduce its corresponding local profile limit. Partition, nodes, account, qos, gres, SSH and paths are never overrideable."
+    }
+  }
 }
