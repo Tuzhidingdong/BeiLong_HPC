@@ -183,6 +183,16 @@
           "minLength": 1,
           "description": "BeiLong-owned local resource-profile identifier. Never a set of Slurm numbers."
         },
+        "resource_overrides": {
+          "type": "object",
+          "description": "Optional reductions beneath the local BeiLong profile ceiling; cannot change partition, nodes, account, QoS, GRES, SSH or any other backend setting.",
+          "properties": {
+            "ntasks": {"type": "integer", "minimum": 1},
+            "cpus_per_task": {"type": "integer", "minimum": 1},
+            "memory": {"type": "string", "pattern": "^[1-9][0-9]*[KkMmGgTtPp]?$"}
+          },
+          "additionalProperties": false
+        },
         "inputs": {
           "type": "array",
           "minItems": 1,
