@@ -58,6 +58,82 @@ class CallableInterfaceTests(unittest.TestCase):
         self.assertEqual(internal["execution_authorization"]["authorization_source"], "USER_SUPPLIED")
         self.assertEqual(internal["execution_authorization"]["receipt"], receipt)
 
+    def test_request_schema_declares_both_authorization_source_aliases(self):
+        schema_path = ROOT / "schemas" / "pipeline-hpc-call-1.0.0.request.schema.json"
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        expected = ["USER_SUPPLIED", "backend_existing_user_authorization"]
+        self.assertEqual(schema["properties"]["authorization_source"]["enum"], expected)
+        nested = schema["properties"]["authorization"]["anyOf"][1]["properties"]
+        self.assertEqual(nested["authorization_source"]["enum"], expected)
+
+    def test_authorization_source_aliases_normalize_for_prepare_and_submit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            primary = root / "main.inp"
+            primary.write_text("&GLOBAL\\n&END GLOBAL\\n", encoding="utf-8")
+            digest = api.sha256_file(primary)
+            config = {"resource_profiles": {"test-profile": {"outputs": {}}}}
+
+            for operation in ("prepare", "submit"):
+                for source in ("USER_SUPPLIED", "backend_existing_user_authorization"):
+                    for placement in ("nested", "top-level", "both"):
+                        with self.subTest(operation=operation, source=source, placement=placement):
+                            authorization = {
+                                "authorization_ref": "persisted-user-authorization",
+                                "authorization_digest": "b" * 64,
+                                "package_sha256": "a" * 64,
+                                "calculation_operation": "cp2k.geo_opt",
+                                "receipt": {"source_kind": "USER_SUPPLIED"},
+                            }
+                            shared = {
+                                "contract_id": api.CONTRACT_ID,
+                                "contract_version": api.CONTRACT_VERSION,
+                                "backend_id": api.BACKEND_ID,
+                                "operation": operation,
+                                "invocation_id": "inv-source-test",
+                                "idempotency_key": "idem-source-test",
+                                "pipeline_reference": {"task_id": "task-source-test"},
+                                "package_sha256": "a" * 64,
+                                "package": {
+                                    "package_id": "package-source-test",
+                                    "resource_profile": "test-profile",
+                                    "calculation_operation": "cp2k.geo_opt",
+                                    "inputs": [{
+                                        "local_path": str(primary),
+                                        "sha256": digest,
+                                        "role": "primary_input",
+                                    }],
+                                    "requested_outputs": [],
+                                },
+                                "authorization": authorization,
+                            }
+                            if placement in ("nested", "both"):
+                                authorization["authorization_source"] = source
+                            if placement in ("top-level", "both"):
+                                shared["authorization_source"] = source
+                            with (
+                                mock.patch.object(api, "installed_project_root", return_value=root),
+                                mock.patch.object(api, "load_callable_config", return_value=config),
+                            ):
+                                internal = api.normalize_shared_request(shared)
+                            self.assertEqual(
+                                internal["execution_authorization"]["authorization_source"], source
+                            )
+
+    def test_authorization_source_alias_conflicts_fail_closed_during_normalization(self):
+        shared = {
+            "operation": "status",
+            "authorization_source": "USER_SUPPLIED",
+            "authorization": {
+                "authorization_ref": "persisted-user-authorization",
+                "authorization_source": "backend_existing_user_authorization",
+            },
+        }
+        with mock.patch.object(api, "installed_project_root", return_value=Path(".")):
+            with self.assertRaises(api.InterfaceError) as error:
+                api.normalize_shared_request(shared)
+        self.assertEqual(error.exception.code, "AUTHORIZATION_SOURCE_INVALID")
+
     def test_request_rejects_wrong_backend_and_contract_version(self):
         for field, value in (("backend_id", "ucas"), ("contract_version", "9.9")):
             payload = {"contract_id": api.CONTRACT_ID, "contract_version": api.CONTRACT_VERSION,
@@ -950,11 +1026,24 @@ The offending line contained confidential coordinates
                 self.assertEqual(reconciled["state"], "SUBMISSION_UNKNOWN")
                 remote_submit.assert_called_once()
 
-    def test_authorization_source_must_match_supported_user_supplied_flow(self):
+    def test_authorization_source_rejects_invalid_null_empty_and_conflicting_aliases(self):
         package = {"package_sha256": "a" * 64, "calculation_operation": "cp2k.geo_opt"}
-        for source in ("UNTRUSTED", None):
-            with self.subTest(source=source):
-                request = {"execution_authorization": {"authorization_source": source}}
+        invalid_cases = (
+            {"execution_authorization": {"authorization_source": "UNTRUSTED"}},
+            {"execution_authorization": {"authorization_source": None}},
+            {"execution_authorization": {"authorization_source": ""}},
+            {"authorization_source": "UNTRUSTED", "execution_authorization": {}},
+            {"authorization_source": None, "execution_authorization": {}},
+            {"authorization_source": "", "execution_authorization": {}},
+            {
+                "authorization_source": "USER_SUPPLIED",
+                "execution_authorization": {
+                    "authorization_source": "backend_existing_user_authorization"
+                },
+            },
+        )
+        for request in invalid_cases:
+            with self.subTest(request=request):
                 with self.assertRaises(api.InterfaceError) as error:
                     api.verify_authorization(request, package)
                 self.assertEqual(error.exception.code, "AUTHORIZATION_SOURCE_INVALID")
@@ -1086,10 +1175,12 @@ The offending line contained confidential coordinates
                     },
                 },
             }
-            # The child-process verifier must work headlessly: the persisted receipt,
-            # not an interactive TTY prompt, is the authorization evidence.
+            # Both public source spellings resolve to this same persisted USER_SUPPLIED
+            # receipt; the alias never changes or bypasses any digest/binding checks.
             with mock.patch.object(api.sys, "stdin", None):
-                api.verify_authorization(request, package)
+                for source in ("USER_SUPPLIED", "backend_existing_user_authorization"):
+                    request["execution_authorization"]["authorization_source"] = source
+                    api.verify_authorization(request, package)
 
             # Editing the persisted authorization record invalidates its self-digest.
             original_authorization = authorization_path.read_text(encoding="utf-8")
