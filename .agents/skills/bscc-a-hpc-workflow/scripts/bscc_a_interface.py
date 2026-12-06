@@ -29,6 +29,14 @@ CONTRACT_ID = "pipeline-hpc-call"
 CONTRACT_VERSION = "1.0.0"
 BACKEND_ID = "beilong"
 AUTHORIZATION_SOURCE_VALUES = frozenset({"USER_SUPPLIED", "backend_existing_user_authorization"})
+CP2K_CALCULATION_RUN_TYPES = {
+    "cp2k.energy": "ENERGY",
+    "cp2k.geo_opt": "GEO_OPT",
+    "cp2k.vibrational_analysis": "VIBRATIONAL_ANALYSIS",
+}
+REQUIRED_OUTPUTS_BY_OPERATION = {
+    "cp2k.vibrational_analysis": ("vibrational_analysis",),
+}
 INTERFACE_VERSION = "1.0.0"
 WORKFLOW_REVISION = "bscc-a-hpc-workflow@callable-1.0.0"
 REMOTE_ROOT = "/public1/home/sc50837/wcl"
@@ -338,6 +346,9 @@ def load_callable_config(project_root: str | Path) -> dict[str, Any]:
     profiles = data.get("resource_profiles")
     if not isinstance(profiles, dict):
         raise InterfaceError("BACKEND_CONFIG_INVALID", "resource_profiles must be an object in the local callable configuration", EXIT_BLOCKED)
+    output_profiles = data.get("output_profiles", {})
+    if not isinstance(output_profiles, dict):
+        raise InterfaceError("BACKEND_CONFIG_INVALID", "output_profiles must be an object in the local callable configuration", EXIT_BLOCKED)
     return data
 
 def installed_project_root() -> Path:
@@ -484,7 +495,23 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
         requested = package.get("requested_outputs", [])
         if not isinstance(requested, list) or any(not isinstance(x, str) or not x.strip() for x in requested):
             raise InterfaceError("INVALID_REQUESTED_OUTPUTS", "package.requested_outputs must be an array of output identifiers", EXIT_INVALID)
-        output_profiles = profile.get("outputs") or {}
+        required_output_ids = REQUIRED_OUTPUTS_BY_OPERATION.get(
+            str(package.get("calculation_operation")), ()
+        )
+        missing_required_outputs = [item for item in required_output_ids if item not in requested]
+        if missing_required_outputs:
+            raise InterfaceError(
+                "REQUIRED_OUTPUT_NOT_REQUESTED",
+                "Calculation operation requires declared output(s): " + ", ".join(missing_required_outputs),
+                EXIT_BLOCKED,
+            )
+        shared_output_profiles = local_config.get("output_profiles", {})
+        profile_output_profiles = profile.get("outputs")
+        if profile_output_profiles is None:
+            profile_output_profiles = {}
+        if not isinstance(profile_output_profiles, dict):
+            raise InterfaceError("BACKEND_CONFIG_INVALID", "Resource profile outputs must be an object", EXIT_BLOCKED)
+        output_profiles = {**shared_output_profiles, **profile_output_profiles}
         selected = []
         for output_id in requested:
             spec = output_profiles.get(output_id)
@@ -1946,9 +1973,35 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     binding; it does not invent a second authorization mechanism.
     """
     auth = request.get("execution_authorization")
-    resolve_authorization_source(request, auth if isinstance(auth, dict) else None)
+    _source_present, authorization_source = resolve_authorization_source(
+        request, auth if isinstance(auth, dict) else None
+    )
     if not isinstance(auth, dict):
         raise InterfaceError("EXECUTION_AUTHORIZATION_REQUIRED", "submit requires the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)
+    if authorization_source == "backend_existing_user_authorization":
+        ref = auth.get("authorization_ref")
+        if not isinstance(ref, str) or not ref.strip():
+            raise InterfaceError("AUTHORIZATION_REFERENCE_REQUIRED", "authorization_ref must be a non-empty string", EXIT_BLOCKED)
+        authorized_digest = auth.get("package_sha256")
+        package_digest = package.get("package_sha256")
+        if (
+            not isinstance(authorized_digest, str)
+            or not SHA_RE.fullmatch(authorized_digest)
+            or not isinstance(package_digest, str)
+            or not SHA_RE.fullmatch(package_digest)
+            or authorized_digest != package_digest
+        ):
+            raise InterfaceError("AUTHORIZATION_PACKAGE_MISMATCH", "backend_existing_user_authorization must bind the exact lowercase SHA-256 of the current package", EXIT_BLOCKED)
+        authorized_operation = auth.get("calculation_operation")
+        package_operation = package.get("calculation_operation")
+        if (
+            not isinstance(authorized_operation, str)
+            or authorized_operation != package_operation
+            or authorized_operation not in CP2K_CALCULATION_RUN_TYPES
+        ):
+            raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "backend_existing_user_authorization must bind a registered calculation operation exactly", EXIT_BLOCKED)
+        return
+
     ref = auth.get("authorization_ref")
     if not isinstance(ref, str) or not ref.strip():
         raise InterfaceError("AUTHORIZATION_REFERENCE_REQUIRED", "authorization_ref must identify the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)
@@ -2104,11 +2157,7 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
         raise InterfaceError("AUTHORIZATION_CASE_MISMATCH", "Selected task is not the exact validated case/deck", EXIT_BLOCKED)
     if selected.get("workflow_operation") != package.get("calculation_operation"):
         raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "Selected case operation differs from the backend package operation", EXIT_BLOCKED)
-    expected_run_type = {
-        "cp2k.geo_opt": "GEO_OPT",
-        "cp2k.energy": "ENERGY",
-        "cp2k.vibrational_analysis": "VIBRATIONAL_ANALYSIS",
-    }.get(str(package.get("calculation_operation")))
+    expected_run_type = CP2K_CALCULATION_RUN_TYPES.get(str(package.get("calculation_operation")))
     if not expected_run_type or str(selected.get("run_type") or "").upper() != expected_run_type:
         raise InterfaceError("AUTHORIZATION_RUN_TYPE_MISMATCH", "Selected deck run type is not authorized for this calculation operation", EXIT_BLOCKED)
 
