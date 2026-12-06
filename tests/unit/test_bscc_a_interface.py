@@ -1378,12 +1378,12 @@ The offending line contained confidential coordinates
                     api.verify_authorization(mismatched_vibration_request, mismatched_vibration_package)
             self.assertEqual(run_type_error.exception.code, "AUTHORIZATION_RUN_TYPE_MISMATCH")
 
-            # Both public source spellings resolve to this same persisted USER_SUPPLIED
-            # receipt; the alias never changes or bypasses any digest/binding checks.
+            # USER_SUPPLIED retains the full persisted receipt verification path.
+            # backend_existing_user_authorization is intentionally tested separately
+            # as the exact four-field, current-package authorization contract.
             with mock.patch.object(api.sys, "stdin", None):
-                for source in ("USER_SUPPLIED", "backend_existing_user_authorization"):
-                    request["execution_authorization"]["authorization_source"] = source
-                    api.verify_authorization(request, package)
+                request["execution_authorization"]["authorization_source"] = "USER_SUPPLIED"
+                api.verify_authorization(request, package)
 
             # Editing the persisted authorization record invalidates its self-digest.
             original_authorization = authorization_path.read_text(encoding="utf-8")
