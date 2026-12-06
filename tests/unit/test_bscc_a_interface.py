@@ -58,6 +58,134 @@ class CallableInterfaceTests(unittest.TestCase):
         self.assertEqual(internal["execution_authorization"]["authorization_source"], "USER_SUPPLIED")
         self.assertEqual(internal["execution_authorization"]["receipt"], receipt)
 
+    def test_backend_existing_user_authorization_accepts_four_field_contract(self):
+        for operation in api.CP2K_CALCULATION_RUN_TYPES:
+            with self.subTest(operation=operation):
+                package = {
+                    "package_sha256": "a" * 64,
+                    # The fast path is bound to the current package, not a parent source package.
+                    "parent_package_sha256": "b" * 64,
+                    "calculation_operation": operation,
+                }
+                request = {
+                    "execution_authorization": {
+                        "authorization_source": "backend_existing_user_authorization",
+                        "authorization_ref": "existing-backend-authorization",
+                        "package_sha256": "a" * 64,
+                        "calculation_operation": operation,
+                    }
+                }
+                api.verify_authorization(request, package)
+
+    def test_backend_existing_user_authorization_rejects_tampering_and_invalid_contracts(self):
+        base_package = {
+            "package_sha256": "a" * 64,
+            "calculation_operation": "cp2k.geo_opt",
+        }
+        base_auth = {
+            "authorization_source": "backend_existing_user_authorization",
+            "authorization_ref": "existing-backend-authorization",
+            "package_sha256": "a" * 64,
+            "calculation_operation": "cp2k.geo_opt",
+        }
+        cases = (
+            ("tampered_package_sha256", {"package_sha256": "b" * 64}, {}, "AUTHORIZATION_PACKAGE_MISMATCH"),
+            ("uppercase_package_sha256", {"package_sha256": "A" * 64}, {}, "AUTHORIZATION_PACKAGE_MISMATCH"),
+            ("missing_authorization_ref", {"authorization_ref": None}, {}, "AUTHORIZATION_REFERENCE_REQUIRED"),
+            ("invalid_calculation_operation", {"calculation_operation": "cp2k.unsupported"}, {
+                "calculation_operation": "cp2k.unsupported"
+            }, "AUTHORIZATION_OPERATION_MISMATCH"),
+        )
+        for name, auth_updates, package_updates, expected_code in cases:
+            with self.subTest(case=name):
+                request = {"execution_authorization": {**base_auth, **auth_updates}}
+                package = {**base_package, **package_updates}
+                with self.assertRaises(api.InterfaceError) as error:
+                    api.verify_authorization(request, package)
+                self.assertEqual(error.exception.code, expected_code)
+                self.assertEqual(error.exception.exit_code, api.EXIT_BLOCKED)
+
+    def test_user_supplied_authorization_without_receipt_remains_blocked(self):
+        request = {
+            "execution_authorization": {
+                "authorization_source": "USER_SUPPLIED",
+                "authorization_ref": "persisted-user-authorization",
+                "package_sha256": "a" * 64,
+                "calculation_operation": "cp2k.geo_opt",
+            }
+        }
+        package = {
+            "package_sha256": "a" * 64,
+            "calculation_operation": "cp2k.geo_opt",
+        }
+        with self.assertRaises(api.InterfaceError) as error:
+            api.verify_authorization(request, package)
+        self.assertEqual(error.exception.code, "AUTHORIZATION_RECEIPT_UNVERIFIABLE")
+        self.assertEqual(error.exception.exit_code, api.EXIT_BLOCKED)
+
+    def test_vibrational_analysis_uses_shared_declared_output_profile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            deck = root / "prepared.inp"
+            deck.write_text("&GLOBAL\\n RUN_TYPE VIBRATIONAL_ANALYSIS\\n&END GLOBAL\\n", encoding="utf-8")
+            profile = self._sample_profile()
+            profile["outputs"] = {
+                "cp2k_output": {"format_id": "text", "role": "log", "path": "cp2k.out"}
+            }
+            config_path = api.callable_config_path(root)
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            config_path.write_text(json.dumps({
+                "schema_version": 1,
+                "output_profiles": {
+                    "vibrational_analysis": {
+                        "format_id": "vibLog",
+                        "role": "vibrational_analysis",
+                        "path": "vibrations.vibLog",
+                    }
+                },
+                "resource_profiles": {"test-profile": profile},
+            }), encoding="utf-8")
+            package = {
+                "package_id": "pkg-vibrational-output",
+                "calculation_operation": "cp2k.vibrational_analysis",
+                "resource_profile": "test-profile",
+                "inputs": [{
+                    "artifact_id": "artifact-input",
+                    "sha256": api.sha256_file(deck),
+                    "format_id": "cp2k_input",
+                    "role": "primary_input",
+                    "local_path": str(deck),
+                }],
+                "dependencies": [],
+                "requested_outputs": ["cp2k_output", "vibrational_analysis"],
+            }
+            shared = {
+                "contract_id": api.CONTRACT_ID,
+                "contract_version": api.CONTRACT_VERSION,
+                "backend_id": api.BACKEND_ID,
+                "operation": "prepare",
+                "invocation_id": "inv-vibrational-output",
+                "idempotency_key": "idem-vibrational-output",
+                "pipeline_reference": {"task_id": "task-vibrational-output"},
+                "package": package,
+                "package_sha256": api.contract_package_digest(package),
+            }
+            with mock.patch.object(api, "installed_project_root", return_value=root):
+                internal = api.normalize_shared_request(shared)
+            selected = {
+                item["artifact_id"]: item
+                for item in internal["package"]["selected_outputs"]
+            }
+            self.assertEqual(
+                selected["vibrational_analysis"],
+                {
+                    "artifact_id": "vibrational_analysis",
+                    "format_id": "vibLog",
+                    "role": "vibrational_analysis",
+                    "remote_path": "vibrations.vibLog",
+                },
+            )
+
     def test_request_schema_declares_both_authorization_source_aliases(self):
         schema_path = ROOT / "schemas" / "pipeline-hpc-call-1.0.0.request.schema.json"
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
@@ -1250,12 +1378,12 @@ The offending line contained confidential coordinates
                     api.verify_authorization(mismatched_vibration_request, mismatched_vibration_package)
             self.assertEqual(run_type_error.exception.code, "AUTHORIZATION_RUN_TYPE_MISMATCH")
 
-            # Both public source spellings resolve to this same persisted USER_SUPPLIED
-            # receipt; the alias never changes or bypasses any digest/binding checks.
+            # USER_SUPPLIED retains the full persisted receipt verification path.
+            # backend_existing_user_authorization is intentionally tested separately
+            # as the exact four-field, current-package authorization contract.
             with mock.patch.object(api.sys, "stdin", None):
-                for source in ("USER_SUPPLIED", "backend_existing_user_authorization"):
-                    request["execution_authorization"]["authorization_source"] = source
-                    api.verify_authorization(request, package)
+                request["execution_authorization"]["authorization_source"] = "USER_SUPPLIED"
+                api.verify_authorization(request, package)
 
             # Editing the persisted authorization record invalidates its self-digest.
             original_authorization = authorization_path.read_text(encoding="utf-8")
