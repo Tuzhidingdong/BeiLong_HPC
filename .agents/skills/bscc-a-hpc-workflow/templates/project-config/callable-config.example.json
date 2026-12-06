@@ -1,8 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "schema_version": 1,
+  "output_profiles": {
+    "vibrational_analysis": {
+      "format_id": "vibLog",
+      "role": "vibrational_analysis",
+      "path": "vibrations.vibLog"
+    }
+  },
   "resource_profiles": {},
   "_documentation": {
+    "output_profiles": "Shared output mappings apply to every resource profile; resource-profile outputs override them. Keep vibrational_analysis.path aligned with the Plan-declared .vibLog output; override the generic example basename when the Plan declares a different path.",
     "max_cores_per_node": "Optional positive integer on each local resource profile; set only from verified partition node topology (for example, 64 for a verified 64-core node). When present, ntasks * cpus_per_task must not exceed nodes * max_cores_per_node.",
     "resource_overrides": {
       "allowed_package_fields": ["ntasks", "cpus_per_task", "memory"],
