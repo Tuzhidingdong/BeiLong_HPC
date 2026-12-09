@@ -1035,6 +1035,42 @@ def validate_batch_script(script: str, resources: dict[str, Any]) -> None:
         raise InterfaceError("MODULE_NOUNSET_UNSAFE", "Do not enable nounset in BSCC Modules batch scripts", EXIT_BLOCKED)
 
 
+def _guard_optional_cp2k_trajectory_copy(command_line: str) -> str:
+    """Guard optional CP2K GEO_OPT trajectory copies so ENERGY jobs remain successful."""
+    guarded = re.compile(
+        r"""if\s+compgen\s+-G\s+["']\./\*-pos-1\.xyz["']\s*>\s*/dev/null\s*;\s*then\s*cp\s+-f\s+\./\*-pos-1\.xyz"""
+    )
+    if guarded.search(command_line):
+        return command_line
+    copy_pattern = re.compile(
+        r'(?P<separator>^|&&|;)(?P<space>\s*)cp\s+-f\s+'
+        r'(?P<source>(?:"\./\*-pos-1\.xyz"|\'\./\*-pos-1\.xyz\'|\./\*-pos-1\.xyz))'
+        r'\s+(?P<destination>(?:"[^"]*"|\'[^\']*\'|[^\s;&|])+)',
+    )
+    expected_copies = len(re.findall(
+        r'(?<![A-Za-z0-9_])cp\s+-f\s+(?:"\./\*-pos-1\.xyz"|\'\./\*-pos-1\.xyz\'|\./\*-pos-1\.xyz)\s+',
+        command_line,
+    ))
+    if not expected_copies:
+        return command_line
+
+    def replace_copy(match: re.Match[str]) -> str:
+        return (
+            match.group("separator") + match.group("space")
+            + 'if compgen -G "./*-pos-1.xyz" >/dev/null; then '
+            + 'cp -f ./*-pos-1.xyz ' + match.group("destination") + '; fi'
+        )
+
+    revised, replacements = copy_pattern.subn(replace_copy, command_line)
+    if replacements != expected_copies:
+        raise InterfaceError(
+            "LAUNCH_TEMPLATE_TRAJECTORY_COPY_UNSAFE",
+            "Optional *-pos-1.xyz copies must use a recognized conditional glob guard",
+            EXIT_BLOCKED,
+        )
+    return revised
+
+
 def render_batch_script(package: dict[str, Any]) -> str:
     """Render the BeiLong-owned CP2K Slurm script from its local profile."""
     resources = package["resource_profile"]
@@ -1060,6 +1096,7 @@ def render_batch_script(package: dict[str, Any]) -> str:
         "cpus_per_task": str(resources["cpus_per_task"]),
     }
     command_line = re.sub(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda match: values[match.group(1)], template.strip())
+    command_line = _guard_optional_cp2k_trajectory_copy(command_line)
     # All placeholders were enumerated/validated before interpolation. Do not
     # scan the rendered shell command with a generic brace regex: legitimate
     # shell parameters such as ${SLURM_SUBMIT_DIR:?} also use braces.
