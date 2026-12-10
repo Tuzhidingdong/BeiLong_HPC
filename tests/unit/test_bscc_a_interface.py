@@ -2,6 +2,8 @@
 from __future__ import annotations
 import importlib.util
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -783,6 +785,40 @@ class CallableInterfaceTests(unittest.TestCase):
         self.assertIn("umask 077", script)
         self.assertIn("cp2k.psmp -i input.inp -o ", script)
         self.assertNotIn("set -u", script)
+
+    def test_energy_template_guards_optional_trajectory_copy(self):
+        package = self._sample_execution_package()
+        package["resource_profile"]["launch_command_template"] = (
+            '{executable} -i {input} -o {stdout} && '
+            'cp -f ./*-pos-1.xyz "$WORKDIR"/outputs/'
+        )
+        script = api.render_batch_script(package)
+        self.assertIn(
+            'if compgen -G "./*-pos-1.xyz" >/dev/null; then '
+            'cp -f ./*-pos-1.xyz "$WORKDIR"/outputs/; fi',
+            script,
+        )
+
+    def test_optional_trajectory_guard_succeeds_without_glob_and_copies_when_present(self):
+        if os.name == "nt":
+            self.skipTest("Bash command behavior is exercised on the Ubuntu Runner")
+        command = api._guard_optional_cp2k_trajectory_copy("cp -f ./*-pos-1.xyz outputs/")
+        self.assertIn('if compgen -G "./*-pos-1.xyz" >/dev/null; then', command)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            output = root / "outputs"
+            output.mkdir()
+            missing = subprocess.run(
+                ["bash", "-c", command], cwd=root, capture_output=True, text=True,
+            )
+            self.assertEqual(missing.returncode, 0, missing.stderr)
+            trajectory = root / "step-pos-1.xyz"
+            trajectory.write_text("1\nframe\nH 0 0 0\n", encoding="utf-8")
+            present = subprocess.run(
+                ["bash", "-c", command], cwd=root, capture_output=True, text=True,
+            )
+            self.assertEqual(present.returncode, 0, present.stderr)
+            self.assertEqual((output / trajectory.name).read_text(encoding="utf-8"), trajectory.read_text(encoding="utf-8"))
 
     def test_backend_rejects_unsafe_launch_template(self):
         package = self._sample_execution_package()
