@@ -2,6 +2,7 @@
 from __future__ import annotations
 import importlib.util
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -799,6 +800,8 @@ class CallableInterfaceTests(unittest.TestCase):
         )
 
     def test_optional_trajectory_guard_succeeds_without_glob_and_copies_when_present(self):
+        if os.name == "nt":
+            self.skipTest("Bash command behavior is exercised on the Ubuntu Runner")
         command = api._guard_optional_cp2k_trajectory_copy("cp -f ./*-pos-1.xyz outputs/")
         self.assertIn('if compgen -G "./*-pos-1.xyz" >/dev/null; then', command)
         with tempfile.TemporaryDirectory() as temp:
