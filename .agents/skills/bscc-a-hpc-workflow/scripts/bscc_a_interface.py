@@ -1236,6 +1236,89 @@ def _guard_optional_cp2k_trajectory_copy(command_line: str) -> str:
     return revised
 
 
+def render_engine_slurm_template(package: dict[str, Any], engine_name: str) -> str:
+    """Render a checked-in ORCA/LAMMPS template with only locally approved profile values."""
+    resources = package["resource_profile"]
+    template_path = (
+        Path(__file__).resolve().parents[1]
+        / "templates" / "slurm" / f"bscc-a-{engine_name}.slurm"
+    )
+    try:
+        template = template_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise InterfaceError("ENGINE_TEMPLATE_MISSING", f"Checked-in {engine_name} Slurm template is unavailable", EXIT_BLOCKED) from exc
+
+    primary = PurePosixPath(package["primary_input"])
+    stdout_path = validate_relpath(package["application_check"]["stdout"], "application_check.stdout")
+    output_paths = [stdout_path]
+    output_paths.extend(package["application_check"].get("expected_outputs", []))
+    output_paths.extend(item["remote_path"] for item in package["selected_outputs"])
+    setup_lines = []
+    for output in dict.fromkeys(output_paths):
+        parent = str(PurePosixPath(output).parent)
+        if parent != ".":
+            setup_lines.append('mkdir -p -- "$WORKDIR"/' + shlex.quote(parent))
+    deck_parent = str(primary.parent)
+    deck_setup = [] if deck_parent == "." else ['cd -- "$WORKDIR"/' + shlex.quote(deck_parent)]
+
+    directives = [
+        "#SBATCH --job-name=wcl",
+        f"#SBATCH --partition={resources['partition']}",
+        f"#SBATCH --nodes={resources['nodes']}",
+        f"#SBATCH --ntasks={resources['ntasks']}",
+        f"#SBATCH --cpus-per-task={resources['cpus_per_task']}",
+        f"#SBATCH --mem={resources['memory']}",
+        f"#SBATCH --output={REMOTE_LOGS}/wcl-%j.out",
+        f"#SBATCH --error={REMOTE_LOGS}/wcl-%j.err",
+    ]
+    if resources.get("time") is not None:
+        directives.append(f"#SBATCH --time={resources['time']}")
+    for key, flag in (("account", "--account"), ("qos", "--qos"), ("gres", "--gres")):
+        if resources.get(key):
+            directives.append(f"#SBATCH {flag}={resources[key]}")
+
+    thread_exports = "\n".join([
+        f"export OMP_NUM_THREADS={resources['cpus_per_task']}",
+        "export OPENBLAS_NUM_THREADS=1",
+        "export MKL_NUM_THREADS=1",
+        "export BLIS_NUM_THREADS=1",
+    ])
+    replacements = {
+        "@@SBATCH_DIRECTIVES@@": "\n".join(directives),
+        "@@OUTPUT_SETUP@@": "\n".join(setup_lines),
+        "@@DECK_SETUP@@": "\n".join(deck_setup),
+        "@@MODULE_NAME@@": shlex.quote(resources["module"]),
+        "@@THREAD_EXPORTS@@": thread_exports,
+        "@@STDOUT_PATH@@": shlex.quote(stdout_path),
+    }
+    if engine_name == "orca":
+        replacements["@@INPUT_NAME@@"] = shlex.quote(primary.name)
+    elif engine_name == "lammps":
+        if primary.name != "in.lammps":
+            raise InterfaceError("LAMMPS_INPUT_NAME_REQUIRED", "LAMMPS primary input must be named in.lammps", EXIT_BLOCKED)
+        executable = resources.get("executable")
+        if not isinstance(executable, str) or not executable.strip() or any(c in executable for c in "\r\n\x00"):
+            raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", "LAMMPS profile must define a safe executable name", EXIT_BLOCKED)
+        launcher = resources.get("mpi_launcher")
+        if launcher == "srun":
+            mpi_command = f'srun -n {resources["ntasks"]} "$LMP_EXE" -in in.lammps'
+        elif launcher == "mpirun":
+            mpi_command = f'mpirun -np {resources["ntasks"]} "$LMP_EXE" -in in.lammps'
+        else:
+            raise InterfaceError("LAMMPS_MPI_LAUNCHER_INVALID", "LAMMPS mpi_launcher must be explicitly configured as srun or mpirun", EXIT_BLOCKED)
+        replacements["@@EXECUTABLE@@"] = shlex.quote(executable)
+        replacements["@@MPI_COMMAND@@"] = mpi_command
+    else:
+        raise InterfaceError("ENGINE_TEMPLATE_UNSUPPORTED", f"No dedicated Slurm template is registered for {engine_name}", EXIT_BLOCKED)
+
+    for token, value in replacements.items():
+        template = template.replace(token, value)
+    if re.search(r"@@[A-Z0-9_]+@@", template):
+        raise InterfaceError("ENGINE_TEMPLATE_RENDER_FAILED", "Checked-in engine Slurm template contains an unresolved placeholder", EXIT_BLOCKED)
+    validate_batch_script(template, resources)
+    return template
+
+
 def render_batch_script(package: dict[str, Any]) -> str:
     """Render the BeiLong-owned CP2K Slurm script from its local profile."""
     resources = package["resource_profile"]
