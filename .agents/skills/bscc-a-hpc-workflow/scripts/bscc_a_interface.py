@@ -34,6 +34,21 @@ CP2K_CALCULATION_RUN_TYPES = {
     "cp2k.geo_opt": "GEO_OPT",
     "cp2k.vibrational_analysis": "VIBRATIONAL_ANALYSIS",
 }
+CALCULATION_RUN_TYPES = {
+    **CP2K_CALCULATION_RUN_TYPES,
+    "orca.sp": "SP",
+    "orca.opt": "OPT",
+    "orca.freq": "FREQ",
+    "lammps.minimize": "MINIMIZE",
+    "lammps.nvt": "NVT",
+    "lammps.npt": "NPT",
+}
+SUPPORTED_ENGINE_NAMES = frozenset({"cp2k", "orca", "lammps"})
+ENGINE_OPERATIONS = {
+    "cp2k": frozenset(CP2K_CALCULATION_RUN_TYPES),
+    "orca": frozenset({"orca.sp", "orca.opt", "orca.freq"}),
+    "lammps": frozenset({"lammps.minimize", "lammps.nvt", "lammps.npt"}),
+}
 REQUIRED_OUTPUTS_BY_OPERATION = {
     "cp2k.vibrational_analysis": ("vibrational_analysis",),
 }
@@ -366,6 +381,105 @@ def safe_local_basename(raw: str) -> str:
     return name[:100] or "input.dat"
 
 
+def resolve_engine_name(
+    top_level: Any, package_level: Any, calculation_operation: Any
+) -> str:
+    """Bind optional engine declarations to the operation prefix, preserving legacy CP2K requests."""
+    declarations = [value for value in (top_level, package_level) if value is not None]
+    for value in declarations:
+        if not isinstance(value, str) or value not in SUPPORTED_ENGINE_NAMES:
+            raise InterfaceError(
+                "ENGINE_NAME_UNSUPPORTED",
+                "engine_name must be one of: cp2k, orca, lammps",
+                EXIT_BLOCKED,
+            )
+    if top_level is not None and package_level is not None and top_level != package_level:
+        raise InterfaceError(
+            "ENGINE_NAME_CONFLICT",
+            "Top-level engine_name conflicts with package.engine_name",
+            EXIT_BLOCKED,
+        )
+    if not isinstance(calculation_operation, str) or "." not in calculation_operation:
+        raise InterfaceError(
+            "CALCULATION_OPERATION_REQUIRED",
+            "calculation_operation must use an engine.operation prefix",
+            EXIT_INVALID,
+        )
+    operation_engine = calculation_operation.split(".", 1)[0]
+    if operation_engine not in SUPPORTED_ENGINE_NAMES:
+        raise InterfaceError(
+            "ENGINE_OPERATION_UNSUPPORTED",
+            "calculation_operation must start with cp2k., orca. or lammps.",
+            EXIT_BLOCKED,
+        )
+    for declared in declarations:
+        if declared != operation_engine:
+            raise InterfaceError(
+                "ENGINE_OPERATION_MISMATCH",
+                "engine_name does not match the calculation_operation prefix",
+                EXIT_BLOCKED,
+                {"engine_name": declared, "operation_engine": operation_engine},
+            )
+    return operation_engine
+
+
+def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, Any]]) -> None:
+    """Require every file-backed LAMMPS data/potential/include reference as a hashed dependency."""
+    try:
+        source = Path(primary["local_path"]).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise InterfaceError(
+            "LAMMPS_INPUT_UNREADABLE",
+            "LAMMPS primary input must be readable UTF-8 text for sidecar preflight",
+            EXIT_BLOCKED,
+        ) from exc
+
+    potential_suffixes = (
+        ".eam", ".meam", ".tersoff", ".sw", ".reax", ".reaxff",
+        ".snap", ".pace", ".table", ".potential", ".pot",
+    )
+    references: list[tuple[str, str]] = []
+    for raw_line in source.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        try:
+            tokens = shlex.split(line, comments=False, posix=True)
+        except ValueError as exc:
+            raise InterfaceError("LAMMPS_INPUT_SYNTAX_INVALID", "Unable to parse a LAMMPS command while checking sidecar paths", EXIT_BLOCKED) from exc
+        if not tokens:
+            continue
+        command = tokens[0].lower()
+        if command in {"read_data", "read_restart", "include"} and len(tokens) > 1:
+            references.append((command, tokens[1]))
+        elif command == "pair_coeff":
+            for token in tokens[1:]:
+                if token.lower().endswith(potential_suffixes):
+                    references.append(("potential", token))
+
+    base = PurePosixPath(primary["remote_path"]).parent
+    by_remote = {item["remote_path"]: item for item in manifest}
+    for reference_type, raw_reference in references:
+        if any(marker in raw_reference for marker in ("$", chr(96), "*", "?", "[", "]")):
+            raise InterfaceError(
+                "LAMMPS_SIDECAR_PATH_INVALID",
+                f"LAMMPS {reference_type} sidecar paths must be literal relative paths",
+                EXIT_BLOCKED,
+            )
+        safe_reference = validate_relpath(raw_reference, f"LAMMPS {reference_type} sidecar")
+        remote_reference = (
+            safe_reference if str(base) == "."
+            else validate_relpath(f"{base.as_posix()}/{safe_reference}", f"LAMMPS {reference_type} sidecar")
+        )
+        descriptor = by_remote.get(remote_reference)
+        if descriptor is None or descriptor.get("package_group") != "dependency":
+            raise InterfaceError(
+                "LAMMPS_SIDECAR_NOT_DECLARED",
+                f"LAMMPS {reference_type} sidecar must be included in package.dependencies with its SHA-256: {remote_reference}",
+                EXIT_BLOCKED,
+            )
+
+
 def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
     """Translate the Pipeline callable request into BeiLong-local fields.
 
@@ -373,6 +487,18 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
     BeiLong alone resolves resource settings, remote paths, and the Slurm script.
     """
     operation = shared.get("operation")
+    shared_package = shared.get("package")
+    engine_name = None
+    if isinstance(shared_package, dict):
+        engine_name = resolve_engine_name(
+            shared.get("engine_name"),
+            shared_package.get("engine_name"),
+            shared_package.get("calculation_operation"),
+        )
+    elif shared.get("engine_name") is not None:
+        if shared.get("engine_name") not in SUPPORTED_ENGINE_NAMES:
+            raise InterfaceError("ENGINE_NAME_UNSUPPORTED", "engine_name must be one of: cp2k, orca, lammps", EXIT_BLOCKED)
+        engine_name = shared.get("engine_name")
     invocation_id = shared.get("invocation_id")
     idempotency_key = shared.get("idempotency_key")
     pipeline_ref = shared.get("pipeline_reference") or {}
@@ -389,6 +515,7 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
     project_root = installed_project_root()
     internal: dict[str, Any] = {
         "operation": operation,
+        "engine_name": engine_name,
         "invocation": invocation,
         "project_root": str(project_root),
         "connection": {"alias": DEFAULT_ALIAS},
@@ -533,6 +660,7 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
             "parent_package_sha256": package.get("parent_package_sha256"),
             "project_root": str(project_root),
             "files": files,
+            "engine_name": engine_name,
             "calculation_operation": package.get("calculation_operation"),
             "resource_profile": profile,
             "resource_profile_id": profile_id,
