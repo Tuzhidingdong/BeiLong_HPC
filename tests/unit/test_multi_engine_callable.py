@@ -200,7 +200,7 @@ class MultiEngineCallableTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             deck = Path(temp) / "in.lammps"
             deck.write_text(
-                "pair_style eam\\npair_coeff * * &\\n  Cu.eam Cu\\n",
+                "pair_style eam\npair_coeff * * &\n  Cu.eam Cu\n",
                 encoding="utf-8",
             )
             primary = {"local_path": str(deck), "remote_path": "files/in.lammps"}
