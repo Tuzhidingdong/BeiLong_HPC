@@ -320,7 +320,7 @@ class MultiEngineCallableTests(unittest.TestCase):
             primary = {"local_path": str(deck), "remote_path": "files/in.lammps"}
             for command, expected_path in cases:
                 with self.subTest(command=command):
-                    deck.write_text(command + "\\n", encoding="utf-8")
+                    deck.write_text(command, encoding="utf-8")
                     with self.assertRaises(api.InterfaceError) as caught:
                         api.validate_lammps_sidecars(primary, [])
                     self.assertEqual(caught.exception.code, "LAMMPS_SIDECAR_NOT_DECLARED")
