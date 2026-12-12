@@ -503,7 +503,9 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
                                 EXIT_BLOCKED,
                             ) from exc
                         if branch_tokens and branch_tokens[0].lower() in {
-                            "if", "read_data", "read_restart", "include", "jump", "pair_coeff", "shell",
+                            "if", "read_data", "read_restart", "read_dump", "rerun",
+                            "include", "jump", "molecule", "variable", "plugin",
+                            "pair_coeff", "shell",
                         }:
                             command_queue.append(branch_tokens)
                     continue
@@ -516,10 +518,36 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
                     )
 
                 references: list[tuple[str, str]] = []
-                if command in {"read_data", "read_restart", "include"} and len(command_tokens) > 1:
+                if command in {"read_data", "read_restart", "read_dump", "include"} and len(command_tokens) > 1:
                     references.append((command, command_tokens[1]))
+                elif command == "rerun":
+                    rerun_keywords = {"first", "last", "every", "skip", "start", "stop", "post", "dump"}
+                    for token in command_tokens[1:]:
+                        if token.lower() in rerun_keywords:
+                            break
+                        references.append(("rerun", token))
                 elif command == "jump" and len(command_tokens) > 1:
                     references.append(("jump", command_tokens[1]))
+                elif command == "molecule" and len(command_tokens) > 2:
+                    molecule_keyword_arity = {
+                        "offset": 5, "toff": 1, "boff": 1, "aoff": 1,
+                        "doff": 1, "ioff": 1, "scale": 1,
+                        "check_labels": 1, "auto": 1,
+                    }
+                    index = 2
+                    while index < len(command_tokens):
+                        token = command_tokens[index]
+                        keyword = token.lower()
+                        if keyword in molecule_keyword_arity:
+                            index += 1 + molecule_keyword_arity[keyword]
+                        else:
+                            references.append(("molecule", token))
+                            index += 1
+                elif command == "variable" and len(command_tokens) > 3:
+                    if command_tokens[2].lower() in {"file", "atomfile"}:
+                        references.append(("variable", command_tokens[3]))
+                elif command == "plugin" and len(command_tokens) > 2 and command_tokens[1].lower() == "load":
+                    references.append(("plugin", command_tokens[2]))
                 elif command == "pair_coeff":
                     for token in command_tokens[1:]:
                         lowered_token = token.lower()
