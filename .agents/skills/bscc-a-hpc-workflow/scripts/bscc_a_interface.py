@@ -1957,6 +1957,10 @@ def operation_capabilities() -> dict[str, Any]:
             "supported_engine_names": ["cp2k", "orca", "lammps"],
             "supported_calculation_software": ["cp2k", "orca", "lammps"],
             "supported_calculation_operations": sorted(CALCULATION_RUN_TYPES),
+            "engine_operations": {
+                engine: sorted(operations)
+                for engine, operations in ENGINE_OPERATIONS.items()
+            },
             "workflow_scope": "Callable package dispatch for CP2K, ORCA and LAMMPS; validate_input remains CP2K-specific, while ORCA/LAMMPS submit authorization requires matching engine-specific validation evidence.",
             "authorization": {
                 "required": True,
