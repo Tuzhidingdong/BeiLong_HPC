@@ -437,6 +437,7 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
     potential_suffixes = (
         ".eam", ".meam", ".tersoff", ".sw", ".reax", ".reaxff",
         ".snap", ".pace", ".table", ".potential", ".pot", ".alloy",
+        ".eam.fs", ".eam.cd",
     )
     references: list[tuple[str, str]] = []
     for raw_line in source.splitlines():
@@ -454,7 +455,8 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
             references.append((command, tokens[1]))
         elif command == "pair_coeff":
             for token in tokens[1:]:
-                if token.lower().endswith(potential_suffixes):
+                lowered_token = token.lower()
+                if lowered_token.endswith(potential_suffixes) or ".reax." in lowered_token:
                     references.append(("potential", token))
 
     base = PurePosixPath(primary["remote_path"]).parent
