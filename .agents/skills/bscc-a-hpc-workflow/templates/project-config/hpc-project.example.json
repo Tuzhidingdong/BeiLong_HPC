@@ -3,14 +3,14 @@
   "connection_alias": "bscc-a",
   "ssh": {
     "config_file": "%USERPROFILE%/.ssh/config_bscc_a",
-    "host": "<configured-gateway>",
+    "host": "<resolved-by-local-ssh-alias>",
     "port": 22,
     "login_name": "<resolved-ssh-user>@BSCC-A",
     "expected_linux_user": "<resolved-ssh-user>",
     "known_hosts_file": "%USERPROFILE%/.ssh/known_hosts_paracloud_hk",
-    "host_key_fingerprint_sha256": "[fingerprint stored locally]",
+    "host_key_fingerprint_sha256": null,
     "authentication": "Windows OpenSSH Ed25519 key via ssh-agent",
-    "local_key_filename": "id_ed25519_bscc_a"
+    "local_key_filename": null
   },
   "cluster": {
     "name": "Beijing Super Cloud Computing Center",

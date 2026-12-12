@@ -129,7 +129,7 @@ class CallableInterfaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             deck = root / "prepared.inp"
-            deck.write_text("&GLOBAL\\n RUN_TYPE VIBRATIONAL_ANALYSIS\\n&END GLOBAL\\n", encoding="utf-8")
+            deck.write_text("&GLOBAL\n RUN_TYPE VIBRATIONAL_ANALYSIS\n&END GLOBAL\n", encoding="utf-8")
             profile = self._sample_profile()
             profile["outputs"] = {
                 "cp2k_output": {"format_id": "text", "role": "log", "path": "cp2k.out"}
@@ -200,7 +200,7 @@ class CallableInterfaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             primary = root / "main.inp"
-            primary.write_text("&GLOBAL\\n&END GLOBAL\\n", encoding="utf-8")
+            primary.write_text("&GLOBAL\n&END GLOBAL\n", encoding="utf-8")
             digest = api.sha256_file(primary)
             config = {"resource_profiles": {"test-profile": {"outputs": {}}}}
 
@@ -400,7 +400,7 @@ class CallableInterfaceTests(unittest.TestCase):
             encoding="utf-8",
         )
         deck = root / "input.inp"
-        deck.write_text("&GLOBAL\\n RUN_TYPE GEO_OPT\\n&END GLOBAL\\n", encoding="utf-8")
+        deck.write_text("&GLOBAL\n RUN_TYPE GEO_OPT\n&END GLOBAL\n", encoding="utf-8")
         shared_package = {
             "package_id": "pkg-resource-override-test",
             "calculation_operation": "cp2k.geo_opt",
@@ -698,11 +698,11 @@ class CallableInterfaceTests(unittest.TestCase):
     def test_unlimited_profile_requires_unlimited_live_partition(self):
         package = self._sample_execution_package()
         package["resource_profile"]["time"] = None
-        unlimited = type("Completed", (), {"returncode": 0, "stdout": "amd_256|up|UNLIMITED|2|128\\n", "stderr": ""})()
+        unlimited = type("Completed", (), {"returncode": 0, "stdout": "amd_256|up|UNLIMITED|2|128\n", "stderr": ""})()
         with mock.patch.object(api, "remote_command", return_value=unlimited):
             result = api.remote_preflight(package, "ssh-config", "ssh.exe")
         self.assertEqual(result["partition"]["time_limit"], "UNLIMITED")
-        finite = type("Completed", (), {"returncode": 0, "stdout": "amd_256|up|12:00:00|2|128\\n", "stderr": ""})()
+        finite = type("Completed", (), {"returncode": 0, "stdout": "amd_256|up|12:00:00|2|128\n", "stderr": ""})()
         with mock.patch.object(api, "remote_command", return_value=finite):
             with self.assertRaises(api.InterfaceError) as error:
                 api.remote_preflight(package, "ssh-config", "ssh.exe")
@@ -722,7 +722,7 @@ class CallableInterfaceTests(unittest.TestCase):
         at_limit = type(
             "Completed",
             (),
-            {"returncode": 0, "stdout": "amd_256|up|12:00:00|2|128\\n", "stderr": ""},
+            {"returncode": 0, "stdout": "amd_256|up|12:00:00|2|128\n", "stderr": ""},
         )()
         with mock.patch.object(api, "remote_command", return_value=at_limit):
             result = api.remote_preflight(package, "ssh-config", "ssh.exe")
@@ -731,7 +731,7 @@ class CallableInterfaceTests(unittest.TestCase):
         below_request = type(
             "Completed",
             (),
-            {"returncode": 0, "stdout": "amd_256|up|11:59:59|2|128\\n", "stderr": ""},
+            {"returncode": 0, "stdout": "amd_256|up|11:59:59|2|128\n", "stderr": ""},
         )()
         with mock.patch.object(api, "remote_command", return_value=below_request):
             with self.assertRaises(api.InterfaceError) as error:
@@ -743,8 +743,8 @@ class CallableInterfaceTests(unittest.TestCase):
             root = Path(temp)
             deck = root / "input.inp"
             script = root / "job.slurm"
-            deck.write_text("&GLOBAL\\n&END GLOBAL\\n", encoding="utf-8")
-            script.write_text("#!/bin/bash\\n", encoding="utf-8")
+            deck.write_text("&GLOBAL\n&END GLOBAL\n", encoding="utf-8")
+            script.write_text("#!/bin/bash\n", encoding="utf-8")
 
             cases = (
                 ("91001", [], "UNLIMITED"),
@@ -1516,10 +1516,10 @@ The offending line contained confidential coordinates
             ssh_dir = home / ".ssh"
             ssh_dir.mkdir()
             config = ssh_dir / "config_bscc_a"
-            config.write_text("Host bscc-a\\n  HostName gateway.example.invalid\\n  User synthetic-user\\n", encoding="utf-8")
+            config.write_text("Host bscc-a\n  HostName gateway.example.invalid\n  User synthetic-user\n", encoding="utf-8")
             previous = (api.REMOTE_USER, api.REMOTE_ROOT, api.REMOTE_JOBS, api.REMOTE_LOGS)
             completed = subprocess.CompletedProcess(
-                args=["ssh"], returncode=0, stdout="user synthetic-user\\nhostname gateway.example.invalid\\n", stderr=""
+                args=["ssh"], returncode=0, stdout="user synthetic-user\nhostname gateway.example.invalid\n", stderr=""
             )
             try:
                 with mock.patch.object(api.Path, "home", return_value=home), mock.patch.object(
@@ -1616,8 +1616,8 @@ The offending line contained confidential coordinates
             deck_dir = root / "files" / "decks"
             deck_dir.mkdir(parents=True)
             primary = deck_dir / "main.inp"
-            primary.write_text("&GLOBAL\\n&END GLOBAL\\n", encoding="utf-8")
-            output_bytes = b"synthetic optimized structure\\n"
+            primary.write_text("&GLOBAL\n&END GLOBAL\n", encoding="utf-8")
+            output_bytes = b"synthetic optimized structure\n"
             digest = api.sha256_bytes(output_bytes)
             record = {
                 "status": "PASS",

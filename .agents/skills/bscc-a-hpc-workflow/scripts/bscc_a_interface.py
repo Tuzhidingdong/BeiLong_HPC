@@ -2767,7 +2767,6 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
 def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any]:
     invocation = validate_invocation(request)
     key_hash = invocation_hash(invocation["idempotency_ref"])
-    config, ssh_exe, _ = ssh_defaults(request)
     root = Path(package["project_root"])
     folder = ledger_dir(root)
     folder.mkdir(parents=True, exist_ok=True)
@@ -2789,6 +2788,7 @@ def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any
         # Verify the existing Skill's digest-bound authorization receipt before
         # any SSH query, local script mutation, or other submit-side operation.
         verify_authorization(request, package)
+        config, ssh_exe, _ = ssh_defaults(request)
         install_batch_script(package, key_hash)
         # Verify every staged file again immediately before submission.
         # A changed remote package cannot inherit an earlier approval.
