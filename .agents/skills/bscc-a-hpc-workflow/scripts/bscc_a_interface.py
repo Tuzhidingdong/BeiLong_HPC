@@ -484,50 +484,73 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
                 raise InterfaceError("LAMMPS_INPUT_SYNTAX_INVALID", "Unable to parse a LAMMPS command while checking sidecar paths", EXIT_BLOCKED) from exc
             if not tokens:
                 continue
-            command = tokens[0].lower()
-            if command == "shell" and len(tokens) > 1 and tokens[1].lower() == "cd":
-                raise InterfaceError(
-                    "LAMMPS_WORKDIR_CHANGE_UNSUPPORTED",
-                    "LAMMPS shell cd is unsupported because package dependency paths are bound to the primary input working directory",
-                    EXIT_BLOCKED,
-                )
 
-            references: list[tuple[str, str]] = []
-            if command in {"read_data", "read_restart", "include"} and len(tokens) > 1:
-                references.append((command, tokens[1]))
-            elif command == "jump" and len(tokens) > 1:
-                references.append(("jump", tokens[1]))
-            elif command == "pair_coeff":
-                for token in tokens[1:]:
-                    lowered_token = token.lower()
-                    if lowered_token.endswith(potential_suffixes) or ".reax." in lowered_token:
-                        references.append(("potential", token))
-
-            for reference_type, raw_reference in references:
-                if reference_type == "jump" and raw_reference.upper() == "SELF":
-                    # SELF re-opens the current script; the scanned set prevents loops.
-                    pending_scripts.append(script)
+            # LAMMPS if branches execute command strings. Inspect every
+            # branch conservatively because this preflight cannot evaluate
+            # simulation-time conditions.
+            command_queue = [tokens]
+            while command_queue:
+                command_tokens = command_queue.pop(0)
+                command = command_tokens[0].lower()
+                if command == "if":
+                    for branch_text in command_tokens[1:]:
+                        try:
+                            branch_tokens = shlex.split(branch_text, comments=False, posix=True)
+                        except ValueError as exc:
+                            raise InterfaceError(
+                                "LAMMPS_INPUT_SYNTAX_INVALID",
+                                "Unable to parse an if-branch command while checking sidecar paths",
+                                EXIT_BLOCKED,
+                            ) from exc
+                        if branch_tokens and branch_tokens[0].lower() in {
+                            "if", "read_data", "read_restart", "include", "jump", "pair_coeff", "shell",
+                        }:
+                            command_queue.append(branch_tokens)
                     continue
-                if any(marker in raw_reference for marker in ("$", chr(96), "*", "?", "[", "]")):
+
+                if command == "shell" and len(command_tokens) > 1 and command_tokens[1].lower() == "cd":
                     raise InterfaceError(
-                        "LAMMPS_SIDECAR_PATH_INVALID",
-                        f"LAMMPS {reference_type} sidecar paths must be literal relative paths",
+                        "LAMMPS_WORKDIR_CHANGE_UNSUPPORTED",
+                        "LAMMPS shell cd is unsupported because package dependency paths are bound to the primary input working directory",
                         EXIT_BLOCKED,
                     )
-                safe_reference = validate_relpath(raw_reference, f"LAMMPS {reference_type} sidecar")
-                remote_reference = (
-                    safe_reference if str(base) == "."
-                    else validate_relpath(f"{base.as_posix()}/{safe_reference}", f"LAMMPS {reference_type} sidecar")
-                )
-                descriptor = by_remote.get(remote_reference)
-                if descriptor is None or descriptor.get("package_group") != "dependency":
-                    raise InterfaceError(
-                        "LAMMPS_SIDECAR_NOT_DECLARED",
-                        f"LAMMPS {reference_type} sidecar must be included in package.dependencies with its SHA-256: {remote_reference}",
-                        EXIT_BLOCKED,
+
+                references: list[tuple[str, str]] = []
+                if command in {"read_data", "read_restart", "include"} and len(command_tokens) > 1:
+                    references.append((command, command_tokens[1]))
+                elif command == "jump" and len(command_tokens) > 1:
+                    references.append(("jump", command_tokens[1]))
+                elif command == "pair_coeff":
+                    for token in command_tokens[1:]:
+                        lowered_token = token.lower()
+                        if lowered_token.endswith(potential_suffixes) or ".reax." in lowered_token:
+                            references.append(("potential", token))
+
+                for reference_type, raw_reference in references:
+                    if reference_type == "jump" and raw_reference.upper() == "SELF":
+                        # SELF re-opens the current script; the scanned set prevents loops.
+                        pending_scripts.append(script)
+                        continue
+                    if any(marker in raw_reference for marker in ("$", chr(96), "*", "?", "[", "]")):
+                        raise InterfaceError(
+                            "LAMMPS_SIDECAR_PATH_INVALID",
+                            f"LAMMPS {reference_type} sidecar paths must be literal relative paths",
+                            EXIT_BLOCKED,
+                        )
+                    safe_reference = validate_relpath(raw_reference, f"LAMMPS {reference_type} sidecar")
+                    remote_reference = (
+                        safe_reference if str(base) == "."
+                        else validate_relpath(f"{base.as_posix()}/{safe_reference}", f"LAMMPS {reference_type} sidecar")
                     )
-                if reference_type in {"include", "jump"}:
-                    pending_scripts.append(descriptor)
+                    descriptor = by_remote.get(remote_reference)
+                    if descriptor is None or descriptor.get("package_group") != "dependency":
+                        raise InterfaceError(
+                            "LAMMPS_SIDECAR_NOT_DECLARED",
+                            f"LAMMPS {reference_type} sidecar must be included in package.dependencies with its SHA-256: {remote_reference}",
+                            EXIT_BLOCKED,
+                        )
+                    if reference_type in {"include", "jump"}:
+                        pending_scripts.append(descriptor)
 
 
 def validate_package(request: dict[str, Any]) -> dict[str, Any]:
