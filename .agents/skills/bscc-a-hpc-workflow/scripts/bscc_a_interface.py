@@ -424,7 +424,7 @@ def resolve_engine_name(
 
 
 def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, Any]]) -> None:
-    """Require every file-backed LAMMPS reference in the deck and nested includes as a hashed dependency."""
+    """Require every file-backed LAMMPS reference in the deck and nested scripts as a hashed dependency."""
     potential_suffixes = (
         ".eam", ".meam", ".tersoff", ".sw", ".reax", ".reaxff",
         ".snap", ".pace", ".table", ".potential", ".pot", ".alloy",
@@ -446,7 +446,7 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
         except (OSError, UnicodeError) as exc:
             raise InterfaceError(
                 "LAMMPS_INPUT_UNREADABLE",
-                "LAMMPS primary/include input files must be readable UTF-8 text for sidecar preflight",
+                "LAMMPS primary/include/jump input files must be readable UTF-8 text for sidecar preflight",
                 EXIT_BLOCKED,
             ) from exc
 
@@ -485,9 +485,18 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
             if not tokens:
                 continue
             command = tokens[0].lower()
+            if command == "shell" and len(tokens) > 1 and tokens[1].lower() == "cd":
+                raise InterfaceError(
+                    "LAMMPS_WORKDIR_CHANGE_UNSUPPORTED",
+                    "LAMMPS shell cd is unsupported because package dependency paths are bound to the primary input working directory",
+                    EXIT_BLOCKED,
+                )
+
             references: list[tuple[str, str]] = []
             if command in {"read_data", "read_restart", "include"} and len(tokens) > 1:
                 references.append((command, tokens[1]))
+            elif command == "jump" and len(tokens) > 1:
+                references.append(("jump", tokens[1]))
             elif command == "pair_coeff":
                 for token in tokens[1:]:
                     lowered_token = token.lower()
@@ -495,6 +504,10 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
                         references.append(("potential", token))
 
             for reference_type, raw_reference in references:
+                if reference_type == "jump" and raw_reference.upper() == "SELF":
+                    # SELF re-opens the current script; the scanned set prevents loops.
+                    pending_scripts.append(script)
+                    continue
                 if any(marker in raw_reference for marker in ("$", chr(96), "*", "?", "[", "]")):
                     raise InterfaceError(
                         "LAMMPS_SIDECAR_PATH_INVALID",
@@ -513,7 +526,7 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
                         f"LAMMPS {reference_type} sidecar must be included in package.dependencies with its SHA-256: {remote_reference}",
                         EXIT_BLOCKED,
                     )
-                if reference_type == "include":
+                if reference_type in {"include", "jump"}:
                     pending_scripts.append(descriptor)
 
 
