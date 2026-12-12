@@ -119,7 +119,7 @@ File-backed sidecars referenced by \`read_data\`, \`read_restart\`, \`include\`,
 
 ### Submission authorization
 
-The existing CP2K authorization flow is unchanged. For ORCA/LAMMPS, a persisted USER_SUPPLIED validation report must carry the corresponding engine-specific version and executable identity fields (for example, \`orca_version\`, \`orca_executable_path\`, \`orca_executable_sha256\`, and the matching binding \`orca_executable\`; equivalent \`lammps_*\` fields for LAMMPS). Missing, stale, or inconsistent engine evidence remains a fail-closed authorization block. The callable does not infer production module versions from smoke-test output.
+The existing CP2K authorization flow is unchanged. For ORCA/LAMMPS, a persisted USER_SUPPLIED validation report must carry the corresponding engine-specific version and executable identity fields (for example, \`orca_version\`, \`orca_executable_path\`, \`orca_executable_sha256\`, and the matching binding \`orca_executable\`; equivalent \`lammps_*\` fields for LAMMPS). Missing, stale, or inconsistent engine evidence remains a fail-closed authorization block. The callable does not infer production module versions from smoke-test output. The legacy `backend_existing_user_authorization` shortcut remains CP2K-only; ORCA and LAMMPS must use the persisted USER_SUPPLIED validation-report path so their engine version and executable identity are checked.
 
 ## Request envelope
 
