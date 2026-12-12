@@ -1,0 +1,264 @@
+"""Offline multi-engine callable contract tests; no SSH, SCP, or Slurm is invoked."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / ".agents" / "skills" / "bscc-a-hpc-workflow" / "scripts" / "bscc_a_interface.py"
+SPEC = importlib.util.spec_from_file_location("beilong_multi_engine_test", SCRIPT)
+api = importlib.util.module_from_spec(SPEC)
+assert SPEC and SPEC.loader
+SPEC.loader.exec_module(api)
+
+
+class MultiEngineCallableTests(unittest.TestCase):
+    def test_capabilities_declare_all_engine_operations(self):
+        capabilities = api.operation_capabilities()["capabilities"]
+        self.assertEqual(capabilities["supported_engine_names"], ["cp2k", "orca", "lammps"])
+        self.assertEqual(
+            set(capabilities["supported_calculation_operations"]),
+            {
+                "cp2k.energy", "cp2k.geo_opt", "cp2k.vibrational_analysis",
+                "orca.sp", "orca.opt", "orca.freq",
+                "lammps.minimize", "lammps.nvt", "lammps.npt",
+            },
+        )
+
+    def test_legacy_cp2k_engine_is_inferred_and_all_declared_engines_match(self):
+        self.assertEqual(api.resolve_engine_name(None, None, "cp2k.geo_opt"), "cp2k")
+        for engine, operation in (
+            ("cp2k", "cp2k.energy"),
+            ("orca", "orca.freq"),
+            ("lammps", "lammps.npt"),
+        ):
+            with self.subTest(engine=engine):
+                self.assertEqual(api.resolve_engine_name(engine, engine, operation), engine)
+
+    def test_top_level_and_package_engine_conflict_blocks_before_loading_config(self):
+        shared = {
+            "operation": "preflight",
+            "engine_name": "orca",
+            "package": {
+                "engine_name": "lammps",
+                "calculation_operation": "lammps.minimize",
+            },
+            "pipeline_reference": {},
+        }
+        with mock.patch.object(api, "installed_project_root", return_value=Path(".")), mock.patch.object(
+            api, "load_callable_config"
+        ) as load_config:
+            with self.assertRaises(api.InterfaceError) as caught:
+                api.normalize_shared_request(shared)
+        self.assertEqual(caught.exception.code, "ENGINE_NAME_CONFLICT")
+        load_config.assert_not_called()
+
+    def test_engine_name_vs_operation_prefix_mismatch_blocks_before_loading_config(self):
+        shared = {
+            "operation": "preflight",
+            "engine_name": "lammps",
+            "package": {"calculation_operation": "orca.sp"},
+            "pipeline_reference": {},
+        }
+        with mock.patch.object(api, "installed_project_root", return_value=Path(".")), mock.patch.object(
+            api, "load_callable_config"
+        ) as load_config:
+            with self.assertRaises(api.InterfaceError) as caught:
+                api.normalize_shared_request(shared)
+        self.assertEqual(caught.exception.code, "ENGINE_OPERATION_MISMATCH")
+        load_config.assert_not_called()
+
+    def test_request_schema_exposes_engine_name_at_both_levels(self):
+        schema = json.loads(
+            (ROOT / "schemas" / "pipeline-hpc-call-1.0.0.request.schema.json").read_text(encoding="utf-8")
+        )
+        expected = ["cp2k", "orca", "lammps"]
+        self.assertEqual(schema["properties"]["engine_name"]["enum"], expected)
+        self.assertEqual(schema["$defs"]["package"]["properties"]["engine_name"]["enum"], expected)
+
+    def _lammps_validation_request(self, root: Path, *, sidecar_digest: str | None = None):
+        deck = root / "in.lammps"
+        data = root / "system.data"
+        potential = root / "Cu.eam"
+        deck.write_text(
+            "units metal\natom_style atomic\nread_data system.data\n"
+            "pair_style eam\npair_coeff * * Cu.eam Cu\nminimize 1.0e-8 1.0e-8 100 1000\n",
+            encoding="utf-8",
+        )
+        data.write_text("synthetic LAMMPS data\n", encoding="utf-8")
+        potential.write_text("synthetic EAM potential\n", encoding="utf-8")
+        primary_sha = api.sha256_file(deck)
+        data_sha = sidecar_digest or api.sha256_file(data)
+        potential_sha = api.sha256_file(potential)
+
+        shared_package = {
+            "calculation_operation": "lammps.minimize",
+            "resource_profile": "lammps-test-profile",
+            "inputs": [{
+                "artifact_id": "lammps-deck",
+                "sha256": primary_sha,
+                "format_id": "lammps_input",
+                "role": "primary_input",
+            }],
+            "dependencies": [
+                {
+                    "reference": "data-ref", "sha256": data_sha,
+                    "format_id": "lammps_data", "role": "dependency", "name": "system.data",
+                },
+                {
+                    "reference": "potential-ref", "sha256": potential_sha,
+                    "format_id": "lammps_potential", "role": "dependency", "name": "Cu.eam",
+                },
+            ],
+            "requested_outputs": [],
+        }
+        internal_package = {
+            "package_id": "pkg-lammps-test",
+            "project_root": str(root),
+            "resource_profile_id": "lammps-test-profile",
+            "backend_profile_sha256": "f" * 64,
+            "resource_profile": {
+                "partition": "synthetic_partition",
+                "nodes": 1,
+                "ntasks": 4,
+                "cpus_per_task": 1,
+                "memory": "4G",
+                "time": "00:10:00",
+                "software": "lammps",
+                "module": "lammps-module-from-local-test-config",
+                "executable": "lmp",
+                "mpi_launcher": "srun",
+            },
+            "files": [
+                {
+                    "local_path": str(deck), "remote_path": "files/in.lammps",
+                    "sha256": primary_sha, "artifact_id": "lammps-deck",
+                    "format_id": "lammps_input", "role": "primary_input", "package_group": "input",
+                },
+                {
+                    "local_path": str(data), "remote_path": "files/system.data",
+                    "sha256": data_sha, "artifact_id": "data-ref",
+                    "format_id": "lammps_data", "role": "dependency", "package_group": "dependency",
+                },
+                {
+                    "local_path": str(potential), "remote_path": "files/Cu.eam",
+                    "sha256": potential_sha, "artifact_id": "potential-ref",
+                    "format_id": "lammps_potential", "role": "dependency", "package_group": "dependency",
+                },
+            ],
+            "application_check": {
+                "stdout": "logs/lammps.out",
+                "success_marker": "Loop time",
+                "expected_outputs": [],
+            },
+            "selected_outputs": [],
+            "calculation_operation": "lammps.minimize",
+        }
+        package_digest = api.contract_package_digest(shared_package)
+        return {
+            "operation": "prepare",
+            "engine_name": "lammps",
+            "claimed_package_sha256": package_digest,
+            "shared_package": shared_package,
+            "package": internal_package,
+        }
+
+    def test_lammps_sidecar_files_are_sha256_checked_before_package_acceptance(self):
+        with tempfile.TemporaryDirectory() as temp:
+            request = self._lammps_validation_request(Path(temp), sidecar_digest="0" * 64)
+            with self.assertRaises(api.InterfaceError) as caught:
+                api.validate_package(request)
+        self.assertEqual(caught.exception.code, "INPUT_DIGEST_MISMATCH")
+
+    def test_lammps_data_and_potential_sidecars_must_be_declared_as_dependencies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            deck = root / "in.lammps"
+            deck.write_text("read_data system.data\npair_style eam\npair_coeff * * Cu.eam Cu\n", encoding="utf-8")
+            primary = {"local_path": str(deck), "remote_path": "files/in.lammps"}
+            with self.assertRaises(api.InterfaceError) as caught:
+                api.validate_lammps_sidecars(primary, [])
+        self.assertEqual(caught.exception.code, "LAMMPS_SIDECAR_NOT_DECLARED")
+
+    def test_lammps_sidecar_paths_reject_parent_traversal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            deck = Path(temp) / "in.lammps"
+            deck.write_text("read_data ../outside.data\n", encoding="utf-8")
+            manifest = [{
+                "remote_path": "outside.data",
+                "package_group": "dependency",
+            }]
+            with self.assertRaises(api.InterfaceError) as caught:
+                api.validate_lammps_sidecars(
+                    {"local_path": str(deck), "remote_path": "files/in.lammps"},
+                    manifest,
+                )
+        self.assertEqual(caught.exception.code, "INVALID_REMOTE_PATH")
+
+    def _slurm_resources(self, software: str, **extra):
+        return {
+            "partition": "synthetic_partition",
+            "nodes": 1,
+            "ntasks": 8,
+            "cpus_per_task": 1,
+            "memory": "16G",
+            "time": "00:20:00",
+            "account": "",
+            "qos": "",
+            "gres": "",
+            "software": software,
+            "module": f"{software}-module-from-local-test-config",
+            **extra,
+        }
+
+    def _render_package(self, engine: str, operation: str, input_name: str, resources: dict):
+        return {
+            "engine_name": engine,
+            "calculation_operation": operation,
+            "resource_profile": resources,
+            "primary_input": f"files/{input_name}",
+            "application_check": {
+                "stdout": f"logs/{engine}.out",
+                "success_marker": "synthetic normal termination",
+                "expected_outputs": [],
+            },
+            "selected_outputs": [],
+        }
+
+    def test_orca_slurm_template_resolves_absolute_executable_without_mpi_wrapper(self):
+        package = self._render_package(
+            "orca", "orca.sp", "sample.inp", self._slurm_resources("orca")
+        )
+        script = api.render_batch_script(package)
+        self.assertIn('ORCA_EXE="$(which orca)"', script)
+        self.assertIn('case "$ORCA_EXE" in /*)', script)
+        self.assertIn('"$ORCA_EXE" sample.inp', script)
+        self.assertNotIn("mpirun", script)
+        self.assertNotIn("srun ", script)
+        self.assertIn("module load orca-module-from-local-test-config", script)
+        self.assertIn("#SBATCH --job-name=wcl", script)
+
+    def test_lammps_slurm_template_renders_both_configured_mpi_launchers(self):
+        for launcher, command in (
+            ("srun", 'srun -n 8 "$LMP_EXE" -in in.lammps'),
+            ("mpirun", 'mpirun -np 8 "$LMP_EXE" -in in.lammps'),
+        ):
+            with self.subTest(launcher=launcher):
+                package = self._render_package(
+                    "lammps", "lammps.nvt", "in.lammps",
+                    self._slurm_resources("lammps", executable="lmp", mpi_launcher=launcher),
+                )
+                script = api.render_batch_script(package)
+                self.assertIn('LMP_EXE="$(which lmp)"', script)
+                self.assertIn('case "$LMP_EXE" in /*)', script)
+                self.assertIn(command, script)
+                self.assertIn("module load lammps-module-from-local-test-config", script)
+                self.assertIn("#SBATCH --job-name=wcl", script)
+
+
+if __name__ == "__main__":
+    unittest.main()
