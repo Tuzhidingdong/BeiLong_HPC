@@ -196,6 +196,18 @@ class MultiEngineCallableTests(unittest.TestCase):
                 api.validate_lammps_sidecars(primary, [])
         self.assertEqual(caught.exception.code, "LAMMPS_SIDECAR_NOT_DECLARED")
 
+    def test_lammps_pair_coeff_sidecar_is_detected_after_ampersand_continuation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            deck = Path(temp) / "in.lammps"
+            deck.write_text(
+                "pair_style eam\\npair_coeff * * &\\n  Cu.eam Cu\\n",
+                encoding="utf-8",
+            )
+            primary = {"local_path": str(deck), "remote_path": "files/in.lammps"}
+            with self.assertRaises(api.InterfaceError) as caught:
+                api.validate_lammps_sidecars(primary, [])
+        self.assertEqual(caught.exception.code, "LAMMPS_SIDECAR_NOT_DECLARED")
+
     def test_normalization_rejects_symlinked_main_input_before_resolving_it(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
