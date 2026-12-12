@@ -31,6 +31,8 @@ jobs:
           bash -n .agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_job_diagnose.sh
           bash -n .agents/skills/bscc-a-hpc-workflow/scripts/bscc_a_log_tail.sh
           bash -n .agents/skills/bscc-a-hpc-workflow/templates/slurm/bscc-a-smoke.slurm
+          bash -n .agents/skills/bscc-a-hpc-workflow/templates/slurm/bscc-a-orca.slurm
+          bash -n .agents/skills/bscc-a-hpc-workflow/templates/slurm/bscc-a-lammps.slurm
           bash -n tests/batch/software-batch-v2/submit-all.sh
           bash -n tests/batch/software-batch-v2/collect-results.sh
           while IFS= read -r -d '' script; do

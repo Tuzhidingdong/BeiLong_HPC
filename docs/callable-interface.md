@@ -46,9 +46,9 @@ A nonzero exit is still accompanied by one structured JSON response, except when
 |---|---|---:|
 | `capabilities` | Reports interface/workflow revision, supported operations and authorization limitations | Never |
 | `preflight` | Read-only workstation/SSH identity and fixed BSCC-A workspace check; does not create records or transfer files | Never |
-| `validate_input` | Hash-checks the exact local CP2K deck and dependency manifest, stages them into a private disposable directory, loads the configured CP2K module, captures `--version`, executable SHA-256 and `--check -i` result, then confirms the disposable directory was removed; cleanup failure blocks validation | Never |
+| `validate_input` | CP2K-only: hash-checks the exact local CP2K deck and dependency manifest, stages them into a private disposable directory, loads the configured CP2K module, captures `--version`, executable SHA-256 and `--check -i` result, then confirms the disposable directory was removed; cleanup failure blocks validation | Never |
 | `prepare` | Validates immutable package and current partition policy; renders the Slurm script from the BeiLong-local profile; stages only listed inputs, dependencies and generated script with SHA-256 verification; writes a preparation intent into the existing job-record directory | Never |
-| `submit` | Rechecks staged bytes and selected partition policy, then verifies the pre-existing local USER_SUPPLIED authorization record and validation report against their exact digests, package/operation, case, input/dependency bytes, CP2K executable, backend and resource profile. It works without a TTY; missing, stale or mismatched evidence is blocked before remote access or `sbatch`. | Only with verified local receipt |
+| `submit` | Rechecks staged bytes and selected partition policy, then verifies the pre-existing local USER_SUPPLIED authorization record and validation report against their exact digests, package/operation, case, input/dependency bytes, selected engine executable identity, backend and resource profile. It works without a TTY; missing, stale or mismatched evidence is blocked before remote access or `sbatch`. | Only with verified local receipt |
 | `status` | Synchronizes the existing BeiLong job record using the existing helper; checks scheduler and application evidence | Never |
 | `reconcile` | Searches only the exact opaque Slurm comment for the invocation; zero/multiple matches never trigger a new submission | Never |
 | `collect` | Retrieves only selected declared outputs after application success; rechecks remote and local SHA-256, refuses overwrites, retains the opaque output reference and returns a revalidated same-workstation `local_path` for each downloaded regular non-symlink file | Never |
@@ -93,6 +93,44 @@ print(status["state"], status["job_reference"])
 
 For `submit`, preserve the subprocess exit code and response. A timeout or exit code 5 is `SUBMISSION_UNKNOWN`; call `reconcile` with the same invocation/idempotency key and prepared reference, never `submit` again. In the current v1 release, `submit` always fails closed because the existing Skill has no machine-verifiable authorization-receipt API. If a future receipt-verification adapter is added, any lost submit response must still be reconciled with the same invocation/idempotency key; never retry `submit` blindly.
 
+## Multi-engine request contract and dispatch
+
+The callable supports three engine identifiers:
+
+| \`engine_name\` | Allowed \`calculation_operation\` values |
+|---|---|
+| \`cp2k\` | \`cp2k.energy\`, \`cp2k.geo_opt\`, \`cp2k.vibrational_analysis\` |
+| \`orca\` | \`orca.sp\`, \`orca.opt\`, \`orca.freq\` |
+| \`lammps\` | \`lammps.minimize\`, \`lammps.nvt\`, \`lammps.npt\` |
+
+Both the request envelope and \`package\` accept an optional \`engine_name\` with enum values \`cp2k\`, \`orca\`, and \`lammps\`. If both are present they must be equal, and every declared value must match the prefix of \`package.calculation_operation\`. Any mismatch returns a typed \`BLOCKED\` response before local configuration is loaded or a remote command is attempted. For backward compatibility, requests that omit both declarations infer the engine from the operation prefix; existing CP2K requests and their canonical package digest projection are unchanged. The engine declaration is not a replacement for \`calculation_operation\`.
+
+The request schema permits all three engines, but the actual profile remains backend-owned. The local resource profile's \`software\` must exactly match the selected engine and its \`module\` must be supplied explicitly by the owner. The sanitized example records the measured BSCC-A LAMMPS build identity and package capabilities as evidence; it is not a runnable resource profile and contains no account, partition, host or private path.
+
+### ORCA
+
+ORCA uses the checked-in \`.agents/skills/bscc-a-hpc-workflow/templates/slurm/bscc-a-orca.slurm\` template. At batch runtime the script resolves \`ORCA_EXE="$(which orca)"\`, rejects a non-absolute result, and invokes that path directly. It does not use \`mpirun\` or \`srun\`: ORCA's MPI process layout is owned by the \`%pal nprocs\` block in the input deck. The private ORCA profile may set an optional \`prerequisite_modules\` string list; each item must match the safe module identifier syntax, and the template runs these \`module load\` commands in list order after Modules initialization and before loading the ORCA \`module\`. This permits an explicit \`mpi/openmpi/4.1.1\` prerequisite before \`orca/5.0.1\` without allowing shell metacharacters, whitespace, line breaks or duplicate entries. The \`validate_input\` CLI operation remains CP2K-specific; ORCA syntax/runtime acceptance must be supplied by engine-specific validation evidence.
+
+### LAMMPS
+
+LAMMPS uses \`.agents/skills/bscc-a-hpc-workflow/templates/slurm/bscc-a-lammps.slurm\`. The primary input filename must be exactly \`in.lammps\`. Its private profile must explicitly set \`software: "lammps"\`, the owner-approved \`module\`, the executable name, \`mpi_launcher: "srun"\` or \`"mpirun"\`, and a non-empty \`supported_packages\` list. Every LAMMPS request must declare a non-empty \`package.required_packages\` list. The callable fails closed with \`EXIT_BLOCKED\` and structured error codes when either declaration is missing, malformed, or contains a package not compiled into the selected profile; it never falls back to CP2K. The request requirements are bound into the backend manifest.
+
+BSCC-A measured profile evidence: module `lammps/openmpi/7Aug19-g++-Leicc`, executable `lmp_mpi`, version `7 Aug 2019`. That build supports `MANYBODY`, `MOLECULE`, and `KSPACE`. It does **not** support `REAXFF`, `EXTRA-PAIR`, `ML-IAP`, or `ML-MACE`. A request for any unsupported package is rejected before preparation/submission. The sanitized example records this build evidence but deliberately omits site-specific partition/resource settings.
+
+Example package fragment:
+
+```json
+{
+  "required_packages": ["MANYBODY", "MOLECULE", "KSPACE"]
+}
+```
+
+File-backed sidecars referenced by \`read_data\`, \`read_restart\`, \`include\`, and recognized file-style \`pair_coeff\` commands must be declared in \`package.dependencies[]\`. Each dependency carries a local path and lowercase SHA-256; the backend verifies regular non-symlink files, exact bytes, and a safe relative package path before staging. Absolute paths, parent traversal, shell-expanded paths, undeclared sidecars, and digest mismatches fail closed. The sidecar path is resolved relative to the primary \`in.lammps\` directory, matching the batch script's working directory. The dependency scanner joins physical lines ending with LAMMPS's `&` continuation marker before inspecting command arguments, so a continued `pair_coeff` command cannot hide its potential filename (see the [LAMMPS input parser rules](https://docs.lammps.org/latest/Commands_parse.html)). It also requires declared SHA-256 dependencies for `read_dump`, every dump file named by `rerun`, `molecule` templates, `variable file`/`atomfile` inputs, and `plugin load` libraries. These file references are also inspected in `if` command branches. It recursively scans each declared `include` script (nested includes are supported by LAMMPS), while using the primary deck's working directory as the relative-path base. Literal `jump` input scripts are also required as hashed dependencies and scanned recursively; `jump SELF` is cycle-safe. Commands embedded in `if` branches are scanned conservatively across all branches, since preflight cannot evaluate run-time conditions. The validator blocks all `shell` and `python` commands, plus Python-style variables, because LAMMPS can use them to invoke arbitrary external commands or Python code with unbounded file access (see the [LAMMPS shell command](https://docs.lammps.org/shell.html) and [Python command](https://docs.lammps.org/python.html) documentation). It also rejects `%`-pattern file paths: these name processor-partitioned file sets rather than one literal package artifact. `shell cd` is therefore covered by the broader shell-command block.
+
+### Submission authorization
+
+The existing CP2K authorization flow is unchanged. For ORCA/LAMMPS, a persisted USER_SUPPLIED validation report must carry the corresponding engine-specific version and executable identity fields (for example, \`orca_version\`, \`orca_executable_path\`, \`orca_executable_sha256\`, and the matching binding \`orca_executable\`; equivalent \`lammps_*\` fields for LAMMPS). Missing, stale, or inconsistent engine evidence remains a fail-closed authorization block. The callable does not infer production module versions from smoke-test output. The legacy `backend_existing_user_authorization` shortcut remains CP2K-only; ORCA and LAMMPS must use the persisted USER_SUPPLIED validation-report path so their engine version and executable identity are checked.
+
 ## Request envelope
 
 The full machine-readable shape is in `schemas/pipeline-hpc-call-1.0.0.request.schema.json`.
@@ -105,7 +143,7 @@ Required common fields are:
 - `operation`
 - Stable `invocation_id` and `idempotency_key` for lifecycle operations
 - `pipeline_reference` containing the opaque project/workflow/task/stage references
-- For package operations, `package_sha256` and `package`
+- For package operations, `package_sha256` and `package`; `engine_name` may be declared at the envelope level, inside `package`, at both levels, or omitted for legacy prefix inference
 - For submit, an `authorization` object bound to the exact package digest and operation
 - For later operations, the opaque `backend_job_reference` or `prepared_reference` returned by BeiLong
 
@@ -184,7 +222,7 @@ Copy `templates/project-config/callable-config.example.json` into the ignored ac
 
 This file is local-only. `.hpc/.gitignore` excludes it and the generated `callable-scripts/` directory. Never commit SSH configuration, credentials, local paths, account/QoS values or machine-specific resource profiles.
 
-A validation-capable profile must include locally approved values for:
+A CP2K validation-capable profile must include locally approved values for:
 
 ```json
 {
@@ -195,7 +233,7 @@ A validation-capable profile must include locally approved values for:
 }
 ```
 
-A calculation-capable profile additionally defines the owner-approved Slurm resources (`partition`, `nodes`, `ntasks`, `cpus_per_task`, `memory`, `time`, and optional `account`, `qos`, `gres`), `application_check`, allowed `outputs`, and a single-line `launch_command_template`. The `time` field is optional: omission, `null`, an empty string, or `"UNLIMITED"` (case-insensitive) means no `#SBATCH --time` directive. This is allowed only when the live partition reports `MaxTime=UNLIMITED`; finite `MaxTime` fails closed and requires an explicit finite `time` within the partition limit. The allocation then ends naturally when the program exits.
+Every calculation-capable engine profile additionally defines owner-approved Slurm resources (`partition`, `nodes`, `ntasks`, `cpus_per_task`, `memory`, `time`, and optional `account`, `qos`, `gres`), `application_check`, and allowed `outputs`. CP2K profiles use a single-line `launch_command_template`; ORCA and LAMMPS use their checked-in engine templates and require only the engine-specific local fields described above. The `time` field is optional: omission, `null`, an empty string, or `"UNLIMITED"` (case-insensitive) means no `#SBATCH --time` directive. This is allowed only when the live partition reports `MaxTime=UNLIMITED`; finite `MaxTime` fails closed and requires an explicit finite `time` within the partition limit. The allocation then ends naturally when the program exits.
 
 Example launch template:
 
@@ -226,7 +264,7 @@ A scheduler-only COMPLETED state is not application success. The existing job re
 
 ### Existing USER_SUPPLIED authorization receipt
 
-For Pipeline USER_SUPPLIED calculations, `submit` now requires the existing persisted authorization record and validation report created by Pipeline's explicit exact-package confirmation flow. The caller supplies private local references to those two files plus the package root, parent package digest, selected case ID, deck/dependency digests, runtime-config digest, backend ID and resource-profile ID. The backend independently checks the authorization-record digest, binding digest, report digest, READY status, parent package/report binding, selected case/run type, exact submitted input/dependency bytes, CP2K executable identity, backend and resource binding before it writes a submission intent or invokes `sbatch`.
+For Pipeline USER_SUPPLIED calculations, `submit` now requires the existing persisted authorization record and validation report created by Pipeline's explicit exact-package confirmation flow. The caller supplies private local references to those two files plus the package root, parent package digest, selected case ID, deck/dependency digests, runtime-config digest, backend ID and resource-profile ID. The backend independently checks the authorization-record digest, binding digest, report digest, READY status, parent package/report binding, selected case/run type, exact submitted input/dependency bytes, selected engine executable identity, backend and resource binding before it writes a submission intent or invokes `sbatch`.
 
 This reuses the existing Pipeline USER_SUPPLIED confirmation record; it does not create another approval mechanism. The record itself explicitly describes its actor as a declared local identity that is **not cryptographically authenticated**. The backend verifies the persisted record and its exact bindings; it does not claim a digital signature or independently authenticate the human actor. A bare approval string, boolean or TTY phrase remains insufficient. Missing, stale or mismatched evidence blocks submission before any remote mutation.
 

@@ -34,6 +34,21 @@ CP2K_CALCULATION_RUN_TYPES = {
     "cp2k.geo_opt": "GEO_OPT",
     "cp2k.vibrational_analysis": "VIBRATIONAL_ANALYSIS",
 }
+CALCULATION_RUN_TYPES = {
+    **CP2K_CALCULATION_RUN_TYPES,
+    "orca.sp": "SP",
+    "orca.opt": "OPT",
+    "orca.freq": "FREQ",
+    "lammps.minimize": "MINIMIZE",
+    "lammps.nvt": "NVT",
+    "lammps.npt": "NPT",
+}
+SUPPORTED_ENGINE_NAMES = frozenset({"cp2k", "orca", "lammps"})
+ENGINE_OPERATIONS = {
+    "cp2k": frozenset(CP2K_CALCULATION_RUN_TYPES),
+    "orca": frozenset({"orca.sp", "orca.opt", "orca.freq"}),
+    "lammps": frozenset({"lammps.minimize", "lammps.nvt", "lammps.npt"}),
+}
 REQUIRED_OUTPUTS_BY_OPERATION = {
     "cp2k.vibrational_analysis": ("vibrational_analysis",),
 }
@@ -366,6 +381,213 @@ def safe_local_basename(raw: str) -> str:
     return name[:100] or "input.dat"
 
 
+def resolve_engine_name(
+    top_level: Any, package_level: Any, calculation_operation: Any
+) -> str:
+    """Bind optional engine declarations to the operation prefix, preserving legacy CP2K requests."""
+    declarations = [value for value in (top_level, package_level) if value is not None]
+    for value in declarations:
+        if not isinstance(value, str) or value not in SUPPORTED_ENGINE_NAMES:
+            raise InterfaceError(
+                "ENGINE_NAME_UNSUPPORTED",
+                "engine_name must be one of: cp2k, orca, lammps",
+                EXIT_BLOCKED,
+            )
+    if top_level is not None and package_level is not None and top_level != package_level:
+        raise InterfaceError(
+            "ENGINE_NAME_CONFLICT",
+            "Top-level engine_name conflicts with package.engine_name",
+            EXIT_BLOCKED,
+        )
+    if not isinstance(calculation_operation, str) or "." not in calculation_operation:
+        raise InterfaceError(
+            "CALCULATION_OPERATION_REQUIRED",
+            "calculation_operation must use an engine.operation prefix",
+            EXIT_INVALID,
+        )
+    operation_engine = calculation_operation.split(".", 1)[0]
+    if operation_engine not in SUPPORTED_ENGINE_NAMES:
+        raise InterfaceError(
+            "ENGINE_OPERATION_UNSUPPORTED",
+            "calculation_operation must start with cp2k., orca. or lammps.",
+            EXIT_BLOCKED,
+        )
+    for declared in declarations:
+        if declared != operation_engine:
+            raise InterfaceError(
+                "ENGINE_OPERATION_MISMATCH",
+                "engine_name does not match the calculation_operation prefix",
+                EXIT_BLOCKED,
+                {"engine_name": declared, "operation_engine": operation_engine},
+            )
+    return operation_engine
+
+
+def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, Any]]) -> None:
+    """Require every file-backed LAMMPS reference in the deck and nested scripts as a hashed dependency."""
+    potential_suffixes = (
+        ".eam", ".meam", ".tersoff", ".sw", ".reax", ".reaxff",
+        ".snap", ".pace", ".table", ".potential", ".pot", ".alloy",
+        ".eam.fs", ".eam.cd",
+    )
+    base = PurePosixPath(primary["remote_path"]).parent
+    by_remote = {item["remote_path"]: item for item in manifest}
+    pending_scripts = [primary]
+    scanned_scripts: set[str] = set()
+
+    while pending_scripts:
+        script = pending_scripts.pop()
+        script_remote = script["remote_path"]
+        if script_remote in scanned_scripts:
+            continue
+        scanned_scripts.add(script_remote)
+        try:
+            source = Path(script["local_path"]).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            raise InterfaceError(
+                "LAMMPS_INPUT_UNREADABLE",
+                "LAMMPS primary/include/jump input files must be readable UTF-8 text for sidecar preflight",
+                EXIT_BLOCKED,
+            ) from exc
+
+        # LAMMPS treats an ampersand at the physical end of a line as a
+        # continuation marker. Join those lines before scanning command
+        # arguments, otherwise a pair_coeff potential filename on the next
+        # line can escape the dependency-closure check.
+        logical_lines: list[str] = []
+        pending = ""
+        for raw_line in source.splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            continued = "#" not in raw_line and raw_line.rstrip().endswith("&")
+            if continued:
+                line = line[:-1].rstrip()
+            combined = f"{pending} {line}".strip() if pending else line
+            if continued:
+                pending = combined
+                continue
+            if combined:
+                logical_lines.append(combined)
+            pending = ""
+        if pending:
+            raise InterfaceError(
+                "LAMMPS_INPUT_SYNTAX_INVALID",
+                "LAMMPS input ends with an incomplete ampersand continuation",
+                EXIT_BLOCKED,
+            )
+
+        for line in logical_lines:
+            try:
+                tokens = shlex.split(line, comments=False, posix=True)
+            except ValueError as exc:
+                raise InterfaceError("LAMMPS_INPUT_SYNTAX_INVALID", "Unable to parse a LAMMPS command while checking sidecar paths", EXIT_BLOCKED) from exc
+            if not tokens:
+                continue
+
+            # LAMMPS if branches execute command strings. Inspect every
+            # branch conservatively because this preflight cannot evaluate
+            # simulation-time conditions.
+            command_queue = [tokens]
+            while command_queue:
+                command_tokens = command_queue.pop(0)
+                command = command_tokens[0].lower()
+                if command == "if":
+                    for branch_text in command_tokens[1:]:
+                        try:
+                            branch_tokens = shlex.split(branch_text, comments=False, posix=True)
+                        except ValueError as exc:
+                            raise InterfaceError(
+                                "LAMMPS_INPUT_SYNTAX_INVALID",
+                                "Unable to parse an if-branch command while checking sidecar paths",
+                                EXIT_BLOCKED,
+                            ) from exc
+                        if branch_tokens and branch_tokens[0].lower() in {
+                            "if", "read_data", "read_restart", "read_dump", "rerun",
+                            "include", "jump", "molecule", "variable", "plugin",
+                            "pair_coeff", "shell", "python",
+                        }:
+                            command_queue.append(branch_tokens)
+                    continue
+
+                if command in {"shell", "python"}:
+                    raise InterfaceError(
+                        "LAMMPS_DYNAMIC_IO_UNSUPPORTED",
+                        f"LAMMPS {command} commands are unsupported because their file/system access cannot be statically bounded by the package dependency manifest",
+                        EXIT_BLOCKED,
+                    )
+
+                references: list[tuple[str, str]] = []
+                if command in {"read_data", "read_restart", "read_dump", "include"} and len(command_tokens) > 1:
+                    references.append((command, command_tokens[1]))
+                elif command == "rerun":
+                    rerun_keywords = {"first", "last", "every", "skip", "start", "stop", "post", "dump"}
+                    for token in command_tokens[1:]:
+                        if token.lower() in rerun_keywords:
+                            break
+                        references.append(("rerun", token))
+                elif command == "jump" and len(command_tokens) > 1:
+                    references.append(("jump", command_tokens[1]))
+                elif command == "molecule" and len(command_tokens) > 2:
+                    molecule_keyword_arity = {
+                        "offset": 5, "toff": 1, "boff": 1, "aoff": 1,
+                        "doff": 1, "ioff": 1, "scale": 1,
+                        "check_labels": 1, "auto": 1,
+                    }
+                    index = 2
+                    while index < len(command_tokens):
+                        token = command_tokens[index]
+                        keyword = token.lower()
+                        if keyword in molecule_keyword_arity:
+                            index += 1 + molecule_keyword_arity[keyword]
+                        else:
+                            references.append(("molecule", token))
+                            index += 1
+                elif command == "variable" and len(command_tokens) > 2:
+                    variable_style = command_tokens[2].lower()
+                    if variable_style == "python":
+                        raise InterfaceError(
+                            "LAMMPS_DYNAMIC_IO_UNSUPPORTED",
+                            "LAMMPS python-style variables are unsupported because their file/system access cannot be statically bounded by the package dependency manifest",
+                            EXIT_BLOCKED,
+                        )
+                    if variable_style in {"file", "atomfile"} and len(command_tokens) > 3:
+                        references.append(("variable", command_tokens[3]))
+                elif command == "plugin" and len(command_tokens) > 2 and command_tokens[1].lower() == "load":
+                    references.append(("plugin", command_tokens[2]))
+                elif command == "pair_coeff":
+                    for token in command_tokens[1:]:
+                        lowered_token = token.lower()
+                        if lowered_token.endswith(potential_suffixes) or ".reax." in lowered_token:
+                            references.append(("potential", token))
+
+                for reference_type, raw_reference in references:
+                    if reference_type == "jump" and raw_reference.upper() == "SELF":
+                        # SELF re-opens the current script; the scanned set prevents loops.
+                        pending_scripts.append(script)
+                        continue
+                    if any(marker in raw_reference for marker in ("$", chr(96), "*", "?", "[", "]", "%")):
+                        raise InterfaceError(
+                            "LAMMPS_SIDECAR_PATH_INVALID",
+                            f"LAMMPS {reference_type} sidecar paths must be literal relative paths",
+                            EXIT_BLOCKED,
+                        )
+                    safe_reference = validate_relpath(raw_reference, f"LAMMPS {reference_type} sidecar")
+                    remote_reference = (
+                        safe_reference if str(base) == "."
+                        else validate_relpath(f"{base.as_posix()}/{safe_reference}", f"LAMMPS {reference_type} sidecar")
+                    )
+                    descriptor = by_remote.get(remote_reference)
+                    if descriptor is None or descriptor.get("package_group") != "dependency":
+                        raise InterfaceError(
+                            "LAMMPS_SIDECAR_NOT_DECLARED",
+                            f"LAMMPS {reference_type} sidecar must be included in package.dependencies with its SHA-256: {remote_reference}",
+                            EXIT_BLOCKED,
+                        )
+                    if reference_type in {"include", "jump"}:
+                        pending_scripts.append(descriptor)
+
+
 def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
     """Translate the Pipeline callable request into BeiLong-local fields.
 
@@ -395,14 +617,20 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
         "backend_job_reference": shared.get("backend_job_reference"),
         "prepared_reference": shared.get("prepared_reference"),
     }
-    if operation in {"preflight", "capabilities"}:
+    package = shared.get("package")
+    engine_name = None
+    if isinstance(package, dict):
+        engine_name = resolve_engine_name(
+            shared.get("engine_name"), package.get("engine_name"), package.get("calculation_operation")
+        )
+        internal["engine_name"] = engine_name
+    if operation == "capabilities" or (operation == "preflight" and not isinstance(package, dict)):
         return internal
-    if operation in {"prepare", "submit", "validate_input", "status", "reconcile", "collect"} and isinstance(shared.get("package"), dict):
+    if operation in {"prepare", "submit", "validate_input", "status", "reconcile", "collect", "preflight"} and isinstance(package, dict):
         pass
     elif operation in {"prepare", "submit", "validate_input"}:
         raise InterfaceError("PACKAGE_REQUIRED", "This operation requires the immutable package object", EXIT_INVALID)
 
-    package = shared.get("package")
     if isinstance(package, dict):
         profile_id = package.get("resource_profile")
         if not isinstance(profile_id, str) or not profile_id.strip():
@@ -458,7 +686,7 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
                     resolved = Path(local_path).expanduser().resolve(strict=True)
                 except OSError as exc:
                     raise InterfaceError("LOCAL_INPUT_MISSING", f"Local input for {group_name} entry {index} is unavailable", EXIT_INVALID) from exc
-                if resolved.is_symlink() or not resolved.is_file():
+                if Path(local_path).expanduser().is_symlink() or not resolved.is_file():
                     raise InterfaceError("LOCAL_INPUT_NOT_FILE", f"Local input for {group_name} entry {index} must be a regular non-symlink file", EXIT_BLOCKED)
                 resolved_rows.append((index, item, resolved))
                 all_paths.append(resolved)
@@ -529,6 +757,8 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
 
         internal["package"] = {
             "package_id": package.get("package_id") or "pkg-" + str(shared.get("package_sha256") or "")[:24],
+            "engine_name": engine_name,
+            "required_packages": package.get("required_packages"),
             "claimed_package_sha256": shared.get("package_sha256"),
             "parent_package_sha256": package.get("parent_package_sha256"),
             "project_root": str(project_root),
@@ -748,6 +978,79 @@ def contract_package_digest(package: dict[str, Any]) -> str:
     }
     return sha256_bytes(canonical_json(identity))
 
+
+
+MODULE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9][A-Za-z0-9_.+-]*)*$")
+LAMMPS_PACKAGE_RE = re.compile(r"^[A-Z][A-Z0-9-]*$")
+
+
+def validate_prerequisite_modules(raw: Any) -> list[str]:
+    """Validate locally configured ORCA prerequisite module identifiers."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > 16:
+        raise InterfaceError(
+            "ORCA_PREREQUISITE_MODULES_INVALID",
+            "ORCA prerequisite_modules must be a list containing at most 16 safe module identifiers",
+            EXIT_BLOCKED,
+        )
+    if any(not isinstance(item, str) or not MODULE_NAME_RE.fullmatch(item) for item in raw):
+        raise InterfaceError(
+            "ORCA_PREREQUISITE_MODULES_INVALID",
+            "ORCA prerequisite_modules contains an unsafe module identifier",
+            EXIT_BLOCKED,
+        )
+    if len(set(raw)) != len(raw):
+        raise InterfaceError(
+            "ORCA_PREREQUISITE_MODULES_INVALID",
+            "ORCA prerequisite_modules must not contain duplicates",
+            EXIT_BLOCKED,
+        )
+    return list(raw)
+
+
+def validate_lammps_package_capabilities(required_raw: Any, supported_raw: Any) -> list[str]:
+    """Fail closed unless request package requirements are declared and built into the selected profile."""
+    if not isinstance(supported_raw, list) or not supported_raw:
+        raise InterfaceError(
+            "LAMMPS_PROFILE_PACKAGES_UNDECLARED",
+            "The selected LAMMPS resource profile must explicitly declare supported_packages",
+            EXIT_BLOCKED,
+        )
+    if not isinstance(required_raw, list) or not required_raw:
+        raise InterfaceError(
+            "LAMMPS_REQUIRED_PACKAGES_UNDECLARED",
+            "A LAMMPS request must explicitly declare a non-empty required_packages list",
+            EXIT_BLOCKED,
+        )
+    for label, values in (("supported_packages", supported_raw), ("required_packages", required_raw)):
+        if any(not isinstance(value, str) or not LAMMPS_PACKAGE_RE.fullmatch(value) for value in values):
+            raise InterfaceError(
+                "LAMMPS_PACKAGE_LIST_INVALID",
+                f"LAMMPS {label} must contain uppercase package identifiers",
+                EXIT_BLOCKED,
+            )
+        if len(set(values)) != len(values):
+            raise InterfaceError(
+                "LAMMPS_PACKAGE_LIST_INVALID",
+                f"LAMMPS {label} must not contain duplicates",
+                EXIT_BLOCKED,
+            )
+    unsupported = sorted(set(required_raw) - set(supported_raw))
+    if unsupported:
+        raise InterfaceError(
+            "LAMMPS_REQUIRED_PACKAGES_UNSUPPORTED",
+            "The selected LAMMPS build does not include required package(s): " + ", ".join(unsupported),
+            EXIT_BLOCKED,
+            {
+                "required_packages": list(required_raw),
+                "supported_packages": list(supported_raw),
+                "unsupported_packages": unsupported,
+            },
+        )
+    return list(required_raw)
+
+
 def validate_package(request: dict[str, Any]) -> dict[str, Any]:
     package = request.get("package")
     if not isinstance(package, dict):
@@ -759,6 +1062,20 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(claimed, str) or not SHA_RE.fullmatch(claimed.lower()):
         raise InterfaceError("PACKAGE_DIGEST_REQUIRED", "top-level package_sha256 must be a 64-character SHA-256", EXIT_INVALID)
     computed = contract_package_digest(shared_package)
+    engine_name = resolve_engine_name(
+        request.get("engine_name"),
+        shared_package.get("engine_name"),
+        shared_package.get("calculation_operation"),
+    )
+    calculation_operation = shared_package.get("calculation_operation")
+    if calculation_operation not in ENGINE_OPERATIONS.get(engine_name, frozenset()) and not (
+        request.get("operation") == "validate_input" and calculation_operation == "cp2k.validate_input"
+    ):
+        raise InterfaceError(
+            "UNSUPPORTED_CALCULATION_OPERATION",
+            f"{calculation_operation!r} is not a supported operation for engine {engine_name!r}",
+            EXIT_BLOCKED,
+        )
     if claimed.lower() != computed:
         raise InterfaceError("PACKAGE_DIGEST_MISMATCH", "package_sha256 differs from Pipeline's canonical immutable package identity", EXIT_BLOCKED,
                              {"computed_package_sha256": computed})
@@ -809,21 +1126,34 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
             "local_path": str(resolved), "remote_path": remote_rel, "sha256": digest,
             "size_bytes": size, "artifact_id": artifact_id.strip(),
             "format_id": format_id.strip(), "role": role.strip(),
+            "package_group": item.get("package_group"),
         }
         manifest.append(row)
         by_remote[remote_rel] = row
         by_local[str(resolved)] = row
 
-    primary_rows = [x for x in manifest if x["role"] in {"primary_input", "cp2k_input"}]
+    primary_roles = {"primary_input", f"{engine_name}_input"}
+    if engine_name == "cp2k":
+        primary_roles.add("cp2k_input")
+    primary_rows = [x for x in manifest if x["role"] in primary_roles]
     if not primary_rows:
-        input_candidates = [x for x in manifest if x["remote_path"].startswith("inputs/")]
-        deck_candidates = [x for x in input_candidates if Path(x["local_path"]).suffix.lower() in {".inp", ".cp2k"}]
+        allowed_suffixes = {
+            "cp2k": {".inp", ".cp2k"},
+            "orca": {".inp"},
+            "lammps": {".lmp", ".lammps", ".in"},
+        }[engine_name]
+        input_candidates = [x for x in manifest if x.get("package_group") == "input"]
+        deck_candidates = [x for x in input_candidates if Path(x["local_path"]).suffix.lower() in allowed_suffixes]
         if len(deck_candidates) == 1:
             primary_rows = deck_candidates
             deck_candidates[0]["role"] = "primary_input"
     if len(primary_rows) != 1:
-        raise InterfaceError("PRIMARY_INPUT_AMBIGUOUS", "Exactly one primary CP2K input must be identified by role or unique .inp file", EXIT_INVALID)
+        raise InterfaceError("PRIMARY_INPUT_AMBIGUOUS", f"Exactly one {engine_name} primary input must be identified by role or a unique supported input file", EXIT_INVALID)
     primary = primary_rows[0]
+    if engine_name != "cp2k" and primary["role"] != "primary_input":
+        primary["role"] = "primary_input"
+    if engine_name == "lammps":
+        validate_lammps_sidecars(primary, manifest)
 
     operation = request.get("operation")
     is_validate_input = operation == "validate_input"
@@ -840,13 +1170,36 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
             raise InterfaceError("VALIDATION_OPERATION_MISMATCH", "validate_input requires calculation_operation=cp2k.validate_input", EXIT_INVALID)
     else:
         resources = validate_resources(package.get("resource_profile"))
-        for field in ("software", "module", "executable", "launch_command_template"):
+        required_profile_fields = ["software", "module"]
+        if engine_name == "cp2k":
+            required_profile_fields.extend(["executable", "launch_command_template"])
+        elif engine_name == "lammps":
+            required_profile_fields.extend(["executable", "mpi_launcher"])
+        for field in required_profile_fields:
             value = resources.get(field)
             if not isinstance(value, str) or not value.strip() or any(c in value for c in "\r\n\x00"):
-                raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", f"Local resource profile must define a safe single-line {field}", EXIT_BLOCKED)
+                raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", f"Local {engine_name} resource profile must define a safe single-line {field}", EXIT_BLOCKED)
             resources[field] = value.strip()
-        if resources["software"].lower() != "cp2k":
-            raise InterfaceError("SOFTWARE_PROFILE_MISMATCH", "This callable version currently supports the CP2K workflow only", EXIT_BLOCKED)
+        if resources["software"].lower() != engine_name:
+            raise InterfaceError("SOFTWARE_PROFILE_MISMATCH", f"Resource profile software must match engine_name={engine_name}", EXIT_BLOCKED)
+        if engine_name == "lammps" and resources["mpi_launcher"] not in {"srun", "mpirun"}:
+            raise InterfaceError("LAMMPS_MPI_LAUNCHER_INVALID", "LAMMPS mpi_launcher must be explicitly configured as srun or mpirun", EXIT_BLOCKED)
+        if engine_name == "orca":
+            resources["prerequisite_modules"] = validate_prerequisite_modules(
+                resources.get("prerequisite_modules")
+            )
+        elif resources.get("prerequisite_modules") not in (None, []):
+            raise InterfaceError(
+                "PREREQUISITE_MODULES_ENGINE_UNSUPPORTED",
+                "prerequisite_modules is currently supported only for ORCA profiles",
+                EXIT_BLOCKED,
+            )
+        if engine_name == "lammps":
+            package["required_packages"] = validate_lammps_package_capabilities(
+                package.get("required_packages"), resources.get("supported_packages")
+            )
+        if engine_name == "lammps" and PurePosixPath(primary["remote_path"]).name != "in.lammps":
+            raise InterfaceError("LAMMPS_INPUT_NAME_REQUIRED", "LAMMPS primary input must be named in.lammps so the generated launcher uses the contracted -in in.lammps argument", EXIT_BLOCKED)
     if not isinstance(package.get("calculation_operation"), str) or not package["calculation_operation"].strip():
         raise InterfaceError("CALCULATION_OPERATION_REQUIRED", "package.calculation_operation is required", EXIT_INVALID)
     if package.get("purpose", "production") not in {"smoke", "production", "benchmark"}:
@@ -893,6 +1246,8 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
 
     normalized = {
         "package_id": package_id.strip(),
+        "engine_name": engine_name,
+        "required_packages": package.get("required_packages"),
         "claimed_package_sha256": claimed.lower(),
         "package_sha256": computed,
         # The authorization receipt is bound to the user-confirmed source
@@ -910,7 +1265,7 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
         "calculation_operation": package["calculation_operation"].strip(),
         "software": resources["software"],
         "module": resources["module"],
-        "executable": resources["executable"],
+        "executable": resources.get("executable") or ("orca" if engine_name == "orca" else None),
         "workload_class": str(resources.get("workload_class") or ""),
         "purpose": package.get("purpose", resources.get("purpose", "production")),
         "resource_profile": resources,
@@ -926,6 +1281,7 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
         "files": [{k: x[k] for k in ("artifact_id", "format_id", "role", "remote_path", "sha256", "size_bytes")} for x in manifest],
         "application_check": app_check,
         "selected_outputs": selected_norm,
+        "required_packages": normalized.get("required_packages"),
     }
     normalized["backend_manifest_sha256"] = sha256_bytes(canonical_json(backend_manifest))
     return normalized
@@ -1071,8 +1427,98 @@ def _guard_optional_cp2k_trajectory_copy(command_line: str) -> str:
     return revised
 
 
+def render_engine_slurm_template(package: dict[str, Any], engine_name: str) -> str:
+    """Render a checked-in ORCA/LAMMPS template with only locally approved profile values."""
+    resources = package["resource_profile"]
+    template_path = (
+        Path(__file__).resolve().parents[1]
+        / "templates" / "slurm" / f"bscc-a-{engine_name}.slurm"
+    )
+    try:
+        template = template_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise InterfaceError("ENGINE_TEMPLATE_MISSING", f"Checked-in {engine_name} Slurm template is unavailable", EXIT_BLOCKED) from exc
+
+    primary = PurePosixPath(package["primary_input"])
+    stdout_path = validate_relpath(package["application_check"]["stdout"], "application_check.stdout")
+    output_paths = [stdout_path]
+    output_paths.extend(package["application_check"].get("expected_outputs", []))
+    output_paths.extend(item["remote_path"] for item in package["selected_outputs"])
+    setup_lines = []
+    for output in dict.fromkeys(output_paths):
+        parent = str(PurePosixPath(output).parent)
+        if parent != ".":
+            setup_lines.append('mkdir -p -- "$WORKDIR"/' + shlex.quote(parent))
+    deck_parent = str(primary.parent)
+    deck_setup = [] if deck_parent == "." else ['cd -- "$WORKDIR"/' + shlex.quote(deck_parent)]
+
+    directives = [
+        "#SBATCH --job-name=wcl",
+        f"#SBATCH --partition={resources['partition']}",
+        f"#SBATCH --nodes={resources['nodes']}",
+        f"#SBATCH --ntasks={resources['ntasks']}",
+        f"#SBATCH --cpus-per-task={resources['cpus_per_task']}",
+        f"#SBATCH --mem={resources['memory']}",
+        f"#SBATCH --output={REMOTE_LOGS}/wcl-%j.out",
+        f"#SBATCH --error={REMOTE_LOGS}/wcl-%j.err",
+    ]
+    if resources.get("time") is not None:
+        directives.append(f"#SBATCH --time={resources['time']}")
+    for key, flag in (("account", "--account"), ("qos", "--qos"), ("gres", "--gres")):
+        if resources.get(key):
+            directives.append(f"#SBATCH {flag}={resources[key]}")
+
+    thread_exports = "\n".join([
+        f"export OMP_NUM_THREADS={resources['cpus_per_task']}",
+        "export OPENBLAS_NUM_THREADS=1",
+        "export MKL_NUM_THREADS=1",
+        "export BLIS_NUM_THREADS=1",
+    ])
+    replacements = {
+        "@@SBATCH_DIRECTIVES@@": "\n".join(directives),
+        "@@OUTPUT_SETUP@@": "\n".join(setup_lines),
+        "@@DECK_SETUP@@": "\n".join(deck_setup),
+        "@@MODULE_NAME@@": shlex.quote(resources["module"]),
+        "@@THREAD_EXPORTS@@": thread_exports,
+        "@@STDOUT_PATH@@": shlex.quote(stdout_path),
+    }
+    if engine_name == "orca":
+        prerequisite_modules = validate_prerequisite_modules(resources.get("prerequisite_modules"))
+        replacements["@@PREREQUISITE_MODULE_LOADS@@"] = "\n".join(
+            "module load " + shlex.quote(module_name) for module_name in prerequisite_modules
+        )
+        replacements["@@INPUT_NAME@@"] = shlex.quote(primary.name)
+    elif engine_name == "lammps":
+        if primary.name != "in.lammps":
+            raise InterfaceError("LAMMPS_INPUT_NAME_REQUIRED", "LAMMPS primary input must be named in.lammps", EXIT_BLOCKED)
+        executable = resources.get("executable")
+        if not isinstance(executable, str) or not executable.strip() or any(c in executable for c in "\r\n\x00"):
+            raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", "LAMMPS profile must define a safe executable name", EXIT_BLOCKED)
+        launcher = resources.get("mpi_launcher")
+        if launcher == "srun":
+            mpi_command = f'srun -n {resources["ntasks"]} "$LMP_EXE" -in in.lammps'
+        elif launcher == "mpirun":
+            mpi_command = f'mpirun -np {resources["ntasks"]} "$LMP_EXE" -in in.lammps'
+        else:
+            raise InterfaceError("LAMMPS_MPI_LAUNCHER_INVALID", "LAMMPS mpi_launcher must be explicitly configured as srun or mpirun", EXIT_BLOCKED)
+        replacements["@@EXECUTABLE@@"] = shlex.quote(executable)
+        replacements["@@MPI_COMMAND@@"] = mpi_command
+    else:
+        raise InterfaceError("ENGINE_TEMPLATE_UNSUPPORTED", f"No dedicated Slurm template is registered for {engine_name}", EXIT_BLOCKED)
+
+    for token, value in replacements.items():
+        template = template.replace(token, value)
+    if re.search(r"@@[A-Z0-9_]+@@", template):
+        raise InterfaceError("ENGINE_TEMPLATE_RENDER_FAILED", "Checked-in engine Slurm template contains an unresolved placeholder", EXIT_BLOCKED)
+    validate_batch_script(template, resources)
+    return template
+
+
 def render_batch_script(package: dict[str, Any]) -> str:
-    """Render the BeiLong-owned CP2K Slurm script from its local profile."""
+    """Render the BeiLong-owned Slurm script for the selected calculation engine."""
+    engine_name = package.get("engine_name") or str(package.get("calculation_operation", "")).split(".", 1)[0]
+    if engine_name in {"orca", "lammps"}:
+        return render_engine_slurm_template(package, engine_name)
     resources = package["resource_profile"]
     template = resources.get("launch_command_template")
     if not isinstance(template, str) or not template.strip() or any(c in template for c in "\r\n\x00"):
@@ -1698,8 +2144,14 @@ def operation_capabilities() -> dict[str, Any]:
         "READY", operation="capabilities",
         capabilities={
             "supported_operations": ["capabilities", "preflight", "prepare", "validate_input", "submit", "status", "reconcile", "collect"],
-            "supported_calculation_software": ["cp2k"],
-            "workflow_scope": "CP2K calculation package lifecycle only; non-CP2K software remains available through the ordinary BeiLong Skill workflow but is not exposed by this callable version.",
+            "supported_engine_names": ["cp2k", "orca", "lammps"],
+            "supported_calculation_software": ["cp2k", "orca", "lammps"],
+            "supported_calculation_operations": sorted(CALCULATION_RUN_TYPES),
+            "engine_operations": {
+                engine: sorted(operations)
+                for engine, operations in ENGINE_OPERATIONS.items()
+            },
+            "workflow_scope": "Callable package dispatch for CP2K, ORCA and LAMMPS; validate_input remains CP2K-specific, while ORCA/LAMMPS submit authorization requires matching engine-specific validation evidence.",
             "authorization": {
                 "required": True,
                 "authorization_fields": ["authorization_ref", "authorization_digest", "package_sha256",
@@ -1711,7 +2163,7 @@ def operation_capabilities() -> dict[str, Any]:
             },
             "side_effect_policy": {"preflight": "read-only identity and workspace check",
                                    "prepare": "creates an opaque private directory and stages only explicitly listed files; writes the existing job-record intent; never submits",
-                                   "validate_input": "stages only the exact input/dependency manifest into a private temporary workspace, runs CP2K --version and --check, and removes that workspace; never writes a job record or submits",
+                                   "validate_input": "CP2K-only: stages the exact input/dependency manifest into a private temporary workspace, runs CP2K --version and --check, and removes that workspace; never writes a job record or submits",
                                    "submit": "requires and verifies the existing digest-bound USER_SUPPLIED authorization record, validation report and exact selected case before any submission intent or sbatch call",
                                    "status": "read-only scheduler sync through the existing job-record helper",
                                    "reconcile": "read-only exact Slurm comment lookup; never resubmits",
@@ -2015,7 +2467,14 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     )
     if not isinstance(auth, dict):
         raise InterfaceError("EXECUTION_AUTHORIZATION_REQUIRED", "submit requires the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)
+    engine_name = package.get("engine_name") or str(package.get("calculation_operation", "")).split(".", 1)[0]
     if authorization_source == "backend_existing_user_authorization":
+        if engine_name != "cp2k":
+            raise InterfaceError(
+                "ENGINE_VALIDATION_EVIDENCE_REQUIRED",
+                f"{engine_name.upper()} requires the persisted USER_SUPPLIED validation report and matching executable identity; legacy backend authorization is CP2K-only",
+                EXIT_BLOCKED,
+            )
         ref = auth.get("authorization_ref")
         if not isinstance(ref, str) or not ref.strip():
             raise InterfaceError("AUTHORIZATION_REFERENCE_REQUIRED", "authorization_ref must be a non-empty string", EXIT_BLOCKED)
@@ -2034,7 +2493,7 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
         if (
             not isinstance(authorized_operation, str)
             or authorized_operation != package_operation
-            or authorized_operation not in CP2K_CALCULATION_RUN_TYPES
+            or authorized_operation not in CALCULATION_RUN_TYPES
         ):
             raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "backend_existing_user_authorization must bind a registered calculation operation exactly", EXIT_BLOCKED)
         return
@@ -2151,6 +2610,9 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     execution_target = report.get("execution_target")
     report_structure = report.get("structure")
     binding_resources = binding.get("resources")
+    engine_name = package.get("engine_name") or str(package.get("calculation_operation", "")).split(".", 1)[0]
+    engine_version_key = "cp2k_version" if engine_name == "cp2k" else f"{engine_name}_version"
+    report_version_key = "target_cp2k_version" if engine_name == "cp2k" else f"target_{engine_name}_version"
     if (
         not isinstance(execution_target, dict)
         or not isinstance(report_structure, dict)
@@ -2167,7 +2629,7 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
         or execution_target.get("backend") != BACKEND_ID
         or binding_resources != execution_target.get("resources")
         or str(binding_resources.get("profile") or "") != str(receipt.get("resource_profile"))
-        or binding.get("cp2k_version") != report.get("target_cp2k_version")
+        or binding.get(engine_version_key) != report.get(report_version_key)
         or binding.get("structure_sha256") != report_structure.get("sha256")
         or binding.get("structure_target_id") != report.get("structure_target_id")
     ):
@@ -2194,9 +2656,9 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
         raise InterfaceError("AUTHORIZATION_CASE_MISMATCH", "Selected task is not the exact validated case/deck", EXIT_BLOCKED)
     if selected.get("workflow_operation") != package.get("calculation_operation"):
         raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "Selected case operation differs from the backend package operation", EXIT_BLOCKED)
-    expected_run_type = CP2K_CALCULATION_RUN_TYPES.get(str(package.get("calculation_operation")))
+    expected_run_type = CALCULATION_RUN_TYPES.get(str(package.get("calculation_operation")))
     if not expected_run_type or str(selected.get("run_type") or "").upper() != expected_run_type:
-        raise InterfaceError("AUTHORIZATION_RUN_TYPE_MISMATCH", "Selected deck run type is not authorized for this calculation operation", EXIT_BLOCKED)
+        raise InterfaceError("AUTHORIZATION_RUN_TYPE_MISMATCH", "Selected calculation run type is not authorized for this engine operation", EXIT_BLOCKED)
 
     case_dependencies = selected.get("dependencies") or []
     if not isinstance(case_dependencies, list):
@@ -2230,9 +2692,12 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     if primary_path.is_symlink() or not primary_path.is_file() or sha256_file(primary_path) != receipt.get("deck_sha256"):
         raise InterfaceError("AUTHORIZATION_DECK_BYTES_MISMATCH", "Submitted deck bytes changed after package validation", EXIT_BLOCKED)
 
+    executable_path_key = f"{engine_name}_executable_path"
+    executable_sha_key = f"{engine_name}_executable_sha256"
+    binding_executable_key = f"{engine_name}_executable"
     executable_identities = {
-        (str(item.get("linter", {}).get("cp2k_executable_path") or ""),
-         str(item.get("linter", {}).get("cp2k_executable_sha256") or "").lower())
+        (str(item.get("linter", {}).get(executable_path_key) or ""),
+         str(item.get("linter", {}).get(executable_sha_key) or "").lower())
         for item in cases
     }
     expected_executable = next(iter(executable_identities)) if len(executable_identities) == 1 else None
@@ -2240,9 +2705,9 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
         not expected_executable
         or not expected_executable[0]
         or not re.fullmatch(r"[0-9a-f]{64}", expected_executable[1])
-        or binding.get("cp2k_executable") != {"path": expected_executable[0], "sha256": expected_executable[1]}
+        or binding.get(binding_executable_key) != {"path": expected_executable[0], "sha256": expected_executable[1]}
     ):
-        raise InterfaceError("AUTHORIZATION_EXECUTABLE_MISMATCH", "Confirmed CP2K executable identity is incomplete or inconsistent", EXIT_BLOCKED)
+        raise InterfaceError("AUTHORIZATION_EXECUTABLE_MISMATCH", f"Confirmed {engine_name.upper()} executable identity is incomplete or inconsistent", EXIT_BLOCKED)
 
 
 def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any]:
