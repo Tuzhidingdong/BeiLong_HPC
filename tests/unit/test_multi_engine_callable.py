@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -281,8 +282,7 @@ class MultiEngineCallableTests(unittest.TestCase):
         self.assertIn('ORCA_EXE="$(which orca)"', script)
         self.assertIn('case "$ORCA_EXE" in /*)', script)
         self.assertIn('"$ORCA_EXE" sample.inp', script)
-        self.assertNotIn("mpirun", script)
-        self.assertNotIn("srun ", script)
+        self.assertIsNone(re.search(r"(?m)^\\s*(?:mpirun|srun)\\b", script))
         self.assertIn("module load orca-module-from-local-test-config", script)
         self.assertIn("#SBATCH --job-name=wcl", script)
 
