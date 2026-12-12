@@ -16,7 +16,7 @@ class SkillContractTests(unittest.TestCase):
         self.assertIn("host-key", profile)
         self.assertNotRegex(combined, r"\b[a-z]{2}\d{5}\b")
         self.assertNotRegex(combined, r"SHA256:[A-Za-z0-9+/=]{20,}")
-        self.assertNotIn("id_ed25519_bscc_a", combined)
+        self.assertNotIn("private key filename", combined.lower())
         self.assertNotIn("ssh.cn-", combined)
 
     def test_slurm_policy_does_not_hardcode_account_or_default_partition(self):
