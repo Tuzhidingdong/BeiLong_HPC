@@ -583,11 +583,14 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
                 local_path = item.get("local_path")
                 if not isinstance(local_path, str) or not local_path:
                     raise InterfaceError("LOCAL_INPUT_PATH_REQUIRED", f"package.{group_name}s[{index}] has no local_path", EXIT_INVALID)
+                candidate = Path(local_path).expanduser()
+                if candidate.is_symlink():
+                    raise InterfaceError("LOCAL_INPUT_NOT_FILE", f"Local input for {group_name} entry {index} must not be a symlink", EXIT_BLOCKED)
                 try:
-                    resolved = Path(local_path).expanduser().resolve(strict=True)
+                    resolved = candidate.resolve(strict=True)
                 except OSError as exc:
                     raise InterfaceError("LOCAL_INPUT_MISSING", f"Local input for {group_name} entry {index} is unavailable", EXIT_INVALID) from exc
-                if resolved.is_symlink() or not resolved.is_file():
+                if not resolved.is_file():
                     raise InterfaceError("LOCAL_INPUT_NOT_FILE", f"Local input for {group_name} entry {index} must be a regular non-symlink file", EXIT_BLOCKED)
                 resolved_rows.append((index, item, resolved))
                 all_paths.append(resolved)
