@@ -2303,7 +2303,14 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     )
     if not isinstance(auth, dict):
         raise InterfaceError("EXECUTION_AUTHORIZATION_REQUIRED", "submit requires the existing USER_SUPPLIED authorization record", EXIT_BLOCKED)
+    engine_name = package.get("engine_name") or str(package.get("calculation_operation", "")).split(".", 1)[0]
     if authorization_source == "backend_existing_user_authorization":
+        if engine_name != "cp2k":
+            raise InterfaceError(
+                "ENGINE_VALIDATION_EVIDENCE_REQUIRED",
+                f"{engine_name.upper()} requires the persisted USER_SUPPLIED validation report and matching executable identity; legacy backend authorization is CP2K-only",
+                EXIT_BLOCKED,
+            )
         ref = auth.get("authorization_ref")
         if not isinstance(ref, str) or not ref.strip():
             raise InterfaceError("AUTHORIZATION_REFERENCE_REQUIRED", "authorization_ref must be a non-empty string", EXIT_BLOCKED)
