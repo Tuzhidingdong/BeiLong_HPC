@@ -1320,7 +1320,10 @@ def render_engine_slurm_template(package: dict[str, Any], engine_name: str) -> s
 
 
 def render_batch_script(package: dict[str, Any]) -> str:
-    """Render the BeiLong-owned CP2K Slurm script from its local profile."""
+    """Render the BeiLong-owned Slurm script for the selected calculation engine."""
+    engine_name = package.get("engine_name") or str(package.get("calculation_operation", "")).split(".", 1)[0]
+    if engine_name in {"orca", "lammps"}:
+        return render_engine_slurm_template(package, engine_name)
     resources = package["resource_profile"]
     template = resources.get("launch_command_template")
     if not isinstance(template, str) or not template.strip() or any(c in template for c in "\r\n\x00"):
@@ -1946,8 +1949,10 @@ def operation_capabilities() -> dict[str, Any]:
         "READY", operation="capabilities",
         capabilities={
             "supported_operations": ["capabilities", "preflight", "prepare", "validate_input", "submit", "status", "reconcile", "collect"],
-            "supported_calculation_software": ["cp2k"],
-            "workflow_scope": "CP2K calculation package lifecycle only; non-CP2K software remains available through the ordinary BeiLong Skill workflow but is not exposed by this callable version.",
+            "supported_engine_names": ["cp2k", "orca", "lammps"],
+            "supported_calculation_software": ["cp2k", "orca", "lammps"],
+            "supported_calculation_operations": sorted(CALCULATION_RUN_TYPES),
+            "workflow_scope": "Callable package dispatch for CP2K, ORCA and LAMMPS; validate_input remains CP2K-specific, while ORCA/LAMMPS submit authorization requires matching engine-specific validation evidence.",
             "authorization": {
                 "required": True,
                 "authorization_fields": ["authorization_ref", "authorization_digest", "package_sha256",
@@ -1959,7 +1964,7 @@ def operation_capabilities() -> dict[str, Any]:
             },
             "side_effect_policy": {"preflight": "read-only identity and workspace check",
                                    "prepare": "creates an opaque private directory and stages only explicitly listed files; writes the existing job-record intent; never submits",
-                                   "validate_input": "stages only the exact input/dependency manifest into a private temporary workspace, runs CP2K --version and --check, and removes that workspace; never writes a job record or submits",
+                                   "validate_input": "CP2K-only: stages the exact input/dependency manifest into a private temporary workspace, runs CP2K --version and --check, and removes that workspace; never writes a job record or submits",
                                    "submit": "requires and verifies the existing digest-bound USER_SUPPLIED authorization record, validation report and exact selected case before any submission intent or sbatch call",
                                    "status": "read-only scheduler sync through the existing job-record helper",
                                    "reconcile": "read-only exact Slurm comment lookup; never resubmits",
