@@ -212,7 +212,7 @@ Copy `templates/project-config/callable-config.example.json` into the ignored ac
 
 This file is local-only. `.hpc/.gitignore` excludes it and the generated `callable-scripts/` directory. Never commit SSH configuration, credentials, local paths, account/QoS values or machine-specific resource profiles.
 
-A validation-capable profile must include locally approved values for:
+A CP2K validation-capable profile must include locally approved values for:
 
 ```json
 {
@@ -223,7 +223,7 @@ A validation-capable profile must include locally approved values for:
 }
 ```
 
-A calculation-capable profile additionally defines the owner-approved Slurm resources (`partition`, `nodes`, `ntasks`, `cpus_per_task`, `memory`, `time`, and optional `account`, `qos`, `gres`), `application_check`, allowed `outputs`, and a single-line `launch_command_template`. The `time` field is optional: omission, `null`, an empty string, or `"UNLIMITED"` (case-insensitive) means no `#SBATCH --time` directive. This is allowed only when the live partition reports `MaxTime=UNLIMITED`; finite `MaxTime` fails closed and requires an explicit finite `time` within the partition limit. The allocation then ends naturally when the program exits.
+Every calculation-capable engine profile additionally defines owner-approved Slurm resources (`partition`, `nodes`, `ntasks`, `cpus_per_task`, `memory`, `time`, and optional `account`, `qos`, `gres`), `application_check`, and allowed `outputs`. CP2K profiles use a single-line `launch_command_template`; ORCA and LAMMPS use their checked-in engine templates and require only the engine-specific local fields described above. The `time` field is optional: omission, `null`, an empty string, or `"UNLIMITED"` (case-insensitive) means no `#SBATCH --time` directive. This is allowed only when the live partition reports `MaxTime=UNLIMITED`; finite `MaxTime` fails closed and requires an explicit finite `time` within the partition limit. The allocation then ends naturally when the program exits.
 
 Example launch template:
 
