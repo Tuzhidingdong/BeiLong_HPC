@@ -46,7 +46,7 @@ A nonzero exit is still accompanied by one structured JSON response, except when
 |---|---|---:|
 | `capabilities` | Reports interface/workflow revision, supported operations and authorization limitations | Never |
 | `preflight` | Read-only workstation/SSH identity and fixed BSCC-A workspace check; does not create records or transfer files | Never |
-| `validate_input` | Hash-checks the exact local CP2K deck and dependency manifest, stages them into a private disposable directory, loads the configured CP2K module, captures `--version`, executable SHA-256 and `--check -i` result, then confirms the disposable directory was removed; cleanup failure blocks validation | Never |
+| `validate_input` | CP2K-only: hash-checks the exact local CP2K deck and dependency manifest, stages them into a private disposable directory, loads the configured CP2K module, captures `--version`, executable SHA-256 and `--check -i` result, then confirms the disposable directory was removed; cleanup failure blocks validation | Never |
 | `prepare` | Validates immutable package and current partition policy; renders the Slurm script from the BeiLong-local profile; stages only listed inputs, dependencies and generated script with SHA-256 verification; writes a preparation intent into the existing job-record directory | Never |
 | `submit` | Rechecks staged bytes and selected partition policy, then verifies the pre-existing local USER_SUPPLIED authorization record and validation report against their exact digests, package/operation, case, input/dependency bytes, CP2K executable, backend and resource profile. It works without a TTY; missing, stale or mismatched evidence is blocked before remote access or `sbatch`. | Only with verified local receipt |
 | `status` | Synchronizes the existing BeiLong job record using the existing helper; checks scheduler and application evidence | Never |
@@ -93,6 +93,34 @@ print(status["state"], status["job_reference"])
 
 For `submit`, preserve the subprocess exit code and response. A timeout or exit code 5 is `SUBMISSION_UNKNOWN`; call `reconcile` with the same invocation/idempotency key and prepared reference, never `submit` again. In the current v1 release, `submit` always fails closed because the existing Skill has no machine-verifiable authorization-receipt API. If a future receipt-verification adapter is added, any lost submit response must still be reconciled with the same invocation/idempotency key; never retry `submit` blindly.
 
+## Multi-engine request contract and dispatch
+
+The callable supports three engine identifiers:
+
+| \`engine_name\` | Allowed \`calculation_operation\` values |
+|---|---|
+| \`cp2k\` | \`cp2k.energy\`, \`cp2k.geo_opt\`, \`cp2k.vibrational_analysis\` |
+| \`orca\` | \`orca.sp\`, \`orca.opt\`, \`orca.freq\` |
+| \`lammps\` | \`lammps.minimize\`, \`lammps.nvt\`, \`lammps.npt\` |
+
+Both the request envelope and \`package\` accept an optional \`engine_name\` with enum values \`cp2k\`, \`orca\`, and \`lammps\`. If both are present they must be equal, and every declared value must match the prefix of \`package.calculation_operation\`. Any mismatch returns a typed \`BLOCKED\` response before local configuration is loaded or a remote command is attempted. For backward compatibility, requests that omit both declarations infer the engine from the operation prefix; existing CP2K requests and their canonical package digest projection are unchanged. The engine declaration is not a replacement for \`calculation_operation\`.
+
+The request schema permits all three engines, but the actual profile remains backend-owned. The local resource profile's \`software\` must exactly match the selected engine and its \`module\` must be supplied explicitly by the owner. No ORCA or LAMMPS module name/version is embedded in code, templates, or the sanitized example configuration.
+
+### ORCA
+
+ORCA uses the checked-in \`.agents/skills/bscc-a-hpc-workflow/templates/slurm/bscc-a-orca.slurm\` template. At batch runtime the script resolves \`ORCA_EXE="$(which orca)"\`, rejects a non-absolute result, and invokes that path directly. It does not use \`mpirun\` or \`srun\`: ORCA's MPI process layout is owned by the \`%pal nprocs\` block in the input deck. Put the owner-approved ORCA module string in the private profile's \`module\` field. The \`validate_input\` CLI operation remains CP2K-specific; ORCA syntax/runtime acceptance must be supplied by engine-specific validation evidence.
+
+### LAMMPS
+
+LAMMPS uses \`.agents/skills/bscc-a-hpc-workflow/templates/slurm/bscc-a-lammps.slurm\`. The primary input filename must be exactly \`in.lammps\`. Its private profile must explicitly set \`software: "lammps"\`, the owner-approved \`module\`, the executable name (for example, only after the cluster probe confirms it), and \`mpi_launcher: "srun"\` or \`"mpirun"\`. The generated launch is respectively \`srun -n <ntasks> <absolute-lmp-path> -in in.lammps\` or \`mpirun -np <ntasks> <absolute-lmp-path> -in in.lammps\`.
+
+File-backed sidecars referenced by \`read_data\`, \`read_restart\`, \`include\`, and recognized file-style \`pair_coeff\` commands must be declared in \`package.dependencies[]\`. Each dependency carries a local path and lowercase SHA-256; the backend verifies regular non-symlink files, exact bytes, and a safe relative package path before staging. Absolute paths, parent traversal, shell-expanded paths, undeclared sidecars, and digest mismatches fail closed. The sidecar path is resolved relative to the primary \`in.lammps\` directory, matching the batch script's working directory.
+
+### Submission authorization
+
+The existing CP2K authorization flow is unchanged. For ORCA/LAMMPS, a persisted USER_SUPPLIED validation report must carry the corresponding engine-specific version and executable identity fields (for example, \`orca_version\`, \`orca_executable_path\`, \`orca_executable_sha256\`, and the matching binding \`orca_executable\`; equivalent \`lammps_*\` fields for LAMMPS). Missing, stale, or inconsistent engine evidence remains a fail-closed authorization block. The callable does not infer production module versions from smoke-test output.
+
 ## Request envelope
 
 The full machine-readable shape is in `schemas/pipeline-hpc-call-1.0.0.request.schema.json`.
@@ -105,7 +133,7 @@ Required common fields are:
 - `operation`
 - Stable `invocation_id` and `idempotency_key` for lifecycle operations
 - `pipeline_reference` containing the opaque project/workflow/task/stage references
-- For package operations, `package_sha256` and `package`
+- For package operations, `package_sha256` and `package`; `engine_name` may be declared at the envelope level, inside `package`, at both levels, or omitted for legacy prefix inference
 - For submit, an `authorization` object bound to the exact package digest and operation
 - For later operations, the opaque `backend_job_reference` or `prepared_reference` returned by BeiLong
 
