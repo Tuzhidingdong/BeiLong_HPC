@@ -5,7 +5,6 @@
 #SBATCH --mem=4G
 #SBATCH -t 00:05:00
 #SBATCH -J bsm-deepmd
-#SBATCH --chdir=/public1/home/sc50837/wcl/.hpc/software-batch-v2/deepmd-import
 #SBATCH -o slurm-%j.out
 #SBATCH -e slurm-%j.err
 
@@ -21,7 +20,7 @@ module load deepmd-kit/r0.11-fenggl
 
 set -eo pipefail
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "SMOKE_RESULT=FAIL EXIT_CODE=$rc"; fi' EXIT
-EXPECTED_DIR=/public1/home/sc50837/wcl/.hpc/software-batch-v2/deepmd-import
+EXPECTED_DIR="$HOME/wcl/.hpc/software-batch-v2/deepmd-import"
 [ "$(pwd -P)" = "$EXPECTED_DIR" ] || exit 20
 mkdir -p tmp cache
 export TMPDIR="$PWD/tmp"

@@ -3,12 +3,12 @@
   "connection_alias": "bscc-a",
   "ssh": {
     "config_file": "%USERPROFILE%/.ssh/config_bscc_a",
-    "host": "ssh.cn-zhongwei-1.paracloud.com",
+    "host": "<configured-gateway>",
     "port": 22,
-    "login_name": "sc50837@BSCC-A",
-    "expected_linux_user": "sc50837",
+    "login_name": "<resolved-ssh-user>@BSCC-A",
+    "expected_linux_user": "<resolved-ssh-user>",
     "known_hosts_file": "%USERPROFILE%/.ssh/known_hosts_paracloud_hk",
-    "host_key_fingerprint_sha256": "SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0",
+    "host_key_fingerprint_sha256": "[fingerprint stored locally]",
     "authentication": "Windows OpenSSH Ed25519 key via ssh-agent",
     "local_key_filename": "id_ed25519_bscc_a"
   },
@@ -26,7 +26,7 @@
   },
   "storage": {
     "remote_project_root": null,
-    "observed_home": "/public1/home/sc50837",
+    "observed_home": "/public1/home/<resolved-ssh-user>",
     "module_init_by_mount": {
       "/public1": "/public1/soft/modules/module.sh",
       "/public3": "/public3/soft/modules/module.sh",

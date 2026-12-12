@@ -5,7 +5,6 @@
 #SBATCH --mem=16G
 #SBATCH -t 00:15:00
 #SBATCH -J bsm-cp252
-#SBATCH --chdir=/public1/home/sc50837/wcl/.hpc/software-batch-v2/cp2k-2025.2
 #SBATCH -o slurm-%j.out
 #SBATCH -e slurm-%j.err
 
@@ -18,7 +17,7 @@ module load cp2k/cp2k-2025.2-plumed
 set -eo pipefail
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "SMOKE_RESULT=FAIL EXIT_CODE=$rc"; fi' EXIT
 
-EXPECTED_DIR=/public1/home/sc50837/wcl/.hpc/software-batch-v2/cp2k-2025.2
+EXPECTED_DIR="$HOME/wcl/.hpc/software-batch-v2/cp2k-2025.2"
 [ "$(pwd -P)" = "$EXPECTED_DIR" ] || { echo "Wrong working directory"; exit 20; }
 
 mkdir -p tmp

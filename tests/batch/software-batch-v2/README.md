@@ -21,7 +21,7 @@ The dispatcher runs on the login node and only invokes sbatch. Every application
 The entire remote bundle, generated files, scratch, logs, and outputs stay below:
 
 ~~~text
-/public1/home/sc50837/wcl/.hpc/software-batch-v2/
+/public1/home/<effective-ssh-user>/wcl/.hpc/software-batch-v2/
 ~~~
 
 No project file is created beside wcl. The previous v1 directory and Job 12475257 logs are retained unchanged for diagnosis.
@@ -94,12 +94,12 @@ $LocalBundle = Join-Path $Repo "tests\batch\software-batch-v2"
 $SshExe = "$env:WINDIR\System32\OpenSSH\ssh.exe"
 $ScpExe = "$env:WINDIR\System32\OpenSSH\scp.exe"
 $SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
-$RemoteParent = "/public1/home/sc50837/wcl/.hpc"
+$RemoteParent = "/public1/home/<effective-ssh-user>/wcl/.hpc"
 $RemoteBundle = "$RemoteParent/software-batch-v2"
 
 $Setup = @'
 set -eu
-WCL=/public1/home/sc50837/wcl
+WCL=/public1/home/<effective-ssh-user>/wcl
 [ -d "$WCL" ] || exit 10
 [ ! -L "$WCL/.hpc" ] || exit 11
 mkdir -p "$WCL/.hpc"
@@ -132,7 +132,7 @@ if ($LASTEXITCODE -ne 0) { throw "Remote file checksum verification failed." }
 
 $SyntaxCheck = @'
 set -eu
-BASE=/public1/home/sc50837/wcl/.hpc/software-batch-v2
+BASE=/public1/home/<effective-ssh-user>/wcl/.hpc/software-batch-v2
 cd "$BASE"
 LINK=$(find . -type l -print -quit)
 if [ -n "$LINK" ]; then echo "Unexpected symlink: $LINK"; exit 31; fi
@@ -156,21 +156,21 @@ if ($LASTEXITCODE -ne 0) { throw "Remote syntax check or script count failed." }
 Check current queue and partition status immediately before dispatch:
 
 ~~~powershell
-& $SshExe -F $SshConfig bscc-a "squeue -u sc50837; sinfo -p amd_256 -o '%P %a %l %D %C'"
+& $SshExe -F $SshConfig bscc-a "squeue -u <effective-ssh-user>; sinfo -p amd_256 -o '%P %a %l %D %C'"
 ~~~
 
 The dispatcher runs no calculation on the login node. It enters each application directory and runs sbatch sub.sh, just like the user's existing launcher:
 
 ~~~powershell
-& $SshExe -F $SshConfig -o BatchMode=yes bscc-a "bash /public1/home/sc50837/wcl/.hpc/software-batch-v2/submit-all.sh"
+& $SshExe -F $SshConfig -o BatchMode=yes bscc-a "bash /public1/home/<effective-ssh-user>/wcl/.hpc/software-batch-v2/submit-all.sh"
 ~~~
 
 The dispatcher creates a submission lock and submission.tsv before sending the first job. It refuses a second run. If SSH disconnects during a partial submission, inspect:
 
 ~~~bash
-cat /public1/home/sc50837/wcl/.hpc/software-batch-v2/.submission.lock/state
-cat /public1/home/sc50837/wcl/.hpc/software-batch-v2/submission.tsv
-squeue -u sc50837
+cat /public1/home/<effective-ssh-user>/wcl/.hpc/software-batch-v2/.submission.lock/state
+cat /public1/home/<effective-ssh-user>/wcl/.hpc/software-batch-v2/submission.tsv
+squeue -u <effective-ssh-user>
 ~~~
 
 Do not rerun the dispatcher after an ambiguous or partial response.
@@ -180,7 +180,7 @@ Do not rerun the dispatcher after an ambiguous or partial response.
 The submission table records one Job ID per software. Use the included collector:
 
 ~~~powershell
-& $SshExe -F $SshConfig -o BatchMode=yes bscc-a "bash /public1/home/sc50837/wcl/.hpc/software-batch-v2/collect-results.sh"
+& $SshExe -F $SshConfig -o BatchMode=yes bscc-a "bash /public1/home/<effective-ssh-user>/wcl/.hpc/software-batch-v2/collect-results.sh"
 ~~~
 
 Each child directory contains its Slurm stdout/stderr and application-specific files. A child is usable only when its marker says SMOKE_RESULT=PASS and Slurm reports COMPLETED with ExitCode 0:0. Preserve all run directories and logs; do not clean them automatically.

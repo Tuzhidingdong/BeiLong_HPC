@@ -1538,7 +1538,7 @@ The offending line contained confidential coordinates
     def test_response_normalizes_mapping_diagnostics_to_schema_objects(self):
         payload = api.response(
             "BLOCKED", code="INPUT_DIGEST_MISMATCH", message="Input digest mismatch",
-            diagnostics={"expected": "a" * 64, "actual": "b" * 64, "local_path": "/public1/home/sc50837/wcl/private/file"},
+            diagnostics={"expected": "a" * 64, "actual": "b" * 64, "local_path": "/public1/home/test-user/wcl/private/file"},
         )
         self.assertTrue(payload["diagnostics"])
         for item in payload["diagnostics"]:
@@ -1688,10 +1688,10 @@ The offending line contained confidential coordinates
         self.assertIn("files/decks/optimized_structure.xyz", command)
 
     def test_public_response_redacts_private_paths_and_backend_username(self):
-        safe = api.response("FAILED", code="TEST", message="failed at /public1/home/sc50837/wcl/private/file")
+        safe = api.response("FAILED", code="TEST", message="failed at /public1/home/test-user/wcl/private/file")
         serialized = json.dumps(safe)
         self.assertNotIn("/public1/home", serialized)
-        self.assertNotIn("sc50837", serialized)
+        self.assertNotIn("test-user", serialized)
         self.assertIn("[backend-private-path]", serialized)
 
     def test_status_requires_opaque_backend_job_reference(self):

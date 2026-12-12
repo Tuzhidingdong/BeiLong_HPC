@@ -23,19 +23,19 @@ Read the reference relevant to the task:
 
 ## Mandatory remote workspace boundary
 
-The only permitted BSCC-A workspace for this user is `/public1/home/sc50837/wcl`. This is a hard boundary, not a suggested default. Every file or directory created, uploaded, generated, executed, cached, logged, staged, or retrieved by this Skill must be below that path. This includes temporary inputs, application scratch, Slurm stdout/stderr, result files, Python caches, and Job records. Never create project files directly under `/public1/home/sc50837` or in sibling directories. Use the visible `/public1/home/sc50837/wcl/hpc/` tree for new Skill-managed remote files. Standard layout: `hpc/jobs/<opaque-run-id>/`, `hpc/logs/`, `hpc/records/`, `hpc/inputs/`, `hpc/outputs/`, `hpc/cache/`, and `hpc/tmp/`. A Slurm job's working directory must use an opaque run ID, never a descriptive project, chemical formula, software, or workload name, because the working directory may be visible in scheduler job details. Do not create new hidden (dot-prefixed) directories under `wcl`. Before any write, resolve the physical path and verify it remains under the allowed root; refuse path traversal and symlink escapes. Existing software installations outside `wcl` may be invoked read-only only when already installed and needed, but do not create or modify their files. Apply `umask 077` before creating project files; create new private directories with mode 700 and ordinary files with mode 600. Do not recursively chmod existing trees. The old `.hpc` tree is historical and must not be renamed, moved, deleted, or rewritten until its contents and active-job references have been inspected and a separate migration is explicitly approved.
+The only permitted BSCC-A workspace is derived at runtime from the local SSH alias: `/public1/home/<resolved-ssh-user>/wcl`. This is a hard boundary, not a suggested default. Every file or directory created, uploaded, generated, executed, cached, logged, staged, or retrieved by this Skill must be below that path. This includes temporary inputs, application scratch, Slurm stdout/stderr, result files, Python caches, and Job records. Never create project files directly under `/public1/home/<resolved-ssh-user>` or in sibling directories. Use the visible `/public1/home/<resolved-ssh-user>/wcl/hpc/` tree for new Skill-managed remote files. Standard layout: `hpc/jobs/<opaque-run-id>/`, `hpc/logs/`, `hpc/records/`, `hpc/inputs/`, `hpc/outputs/`, `hpc/cache/`, and `hpc/tmp/`. A Slurm job's working directory must use an opaque run ID, never a descriptive project, chemical formula, software, or workload name, because the working directory may be visible in scheduler job details. Do not create new hidden (dot-prefixed) directories under `wcl`. Before any write, resolve the physical path and verify it remains under the allowed root; refuse path traversal and symlink escapes. Existing software installations outside `wcl` may be invoked read-only only when already installed and needed, but do not create or modify their files. Apply `umask 077` before creating project files; create new private directories with mode 700 and ordinary files with mode 600. Do not recursively chmod existing trees. The old `.hpc` tree is historical and must not be renamed, moved, deleted, or rewritten until its contents and active-job references have been inspected and a separate migration is explicitly approved.
 
 ## Verified workstation connection
 
 The verified local OpenSSH alias is **bscc-a**. Always invoke it with the dedicated config file:
 
 - SSH config: %USERPROFILE%\.ssh\config_bscc_a
-- Last verified active gateway (2026-11-29): ssh.cn-zhongwei-1.paracloud.com:22
-- Alternate gateways: read the live workstation list at `F:\cp2k practical\Beilong_HPC\route.txt`; do not treat any gateway as permanently available.
-- SSH login name: sc50837@BSCC-A
+- Last verified active gateway (2026-11-29): <configured-gateway>:22
+- Alternate gateways: read the live workstation list at `<workspace>\route.txt`; do not treat any gateway as permanently available.
+- SSH login name: <resolved-ssh-user>@BSCC-A
 - Dedicated known-hosts file: %USERPROFILE%\.ssh\known_hosts_paracloud_hk
-- Verified server RSA host-key fingerprint: SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0
-- Local Ed25519 public-key fingerprint: SHA256:4K7mFKtsjD0fNO3pfMUW4mr9KdBzydESphwSTBHAnzI
+- Verified server RSA host-key fingerprint: [fingerprint stored locally]
+- Local Ed25519 public-key fingerprint: [fingerprint stored locally]
 
 The current login node is assigned dynamically by the gateway. Observed examples include ln23, ln24, and ln25. Never hard-code a login-node hostname or internal address.
 
@@ -43,18 +43,18 @@ The current login node is assigned dynamically by the gateway. Observed examples
 
 **A failure at the currently configured gateway is not proof that BSCC-A is unreachable.** Before reporting a connection failure, use the endpoint list maintained on the user's Windows workstation:
 
-`F:\cp2k practical\Beilong_HPC\route.txt`
+`<workspace>\route.txt`
 
 This file is outside the Skill repository and is the user's local source of truth for the available ParaCloud SSH gateways. Read it on the Windows workstation whenever the configured gateway fails at DNS resolution, TCP connection, timeout, refusal, or SSH transport/banner stage. Never assume the currently configured `HostName` is the only BSCC-A entry, and never stop after one endpoint fails.
 
 Required rotation procedure:
 
 1. **Preserve the current network state.** First record whether SSPNET/TUN, Tailscale, and other VPN/proxy components are running. Do not stop, restart, bypass, or reconfigure them. DNS resolution and TCP tests must use the current system route. A Fake-IP result under SSPNET is not a reason to turn SSPNET off.
-2. **Read and parse the current route file.** Enumerate every actual `ssh` command in `route.txt`. Extract the destination hostname from the final destination token and the port from `-p PORT` (default 22). The login token may contain more than one `@` (for example, `sc50837@BSCC-A@hostname`); do not parse the hostname by taking the text after the first `@`. Preserve the file order and do not probe hosts or ports absent from the file.
+2. **Read and parse the current route file.** Enumerate every actual `ssh` command in `route.txt`. Extract the destination hostname from the final destination token and the port from `-p PORT` (default 22). The login token may contain more than one `@` (for example, `<resolved-ssh-user>@BSCC-A@hostname`); do not parse the hostname by taking the text after the first `@`. Preserve the file order and do not probe hosts or ports absent from the file.
 3. **Fast TCP screening.** Test each listed host/port with a 3-second connect timeout, recording DNS result/address family, status, and elapsed time. Mark each as OPEN, TIMEOUT, DNS_ERROR, REFUSED/RESET, or LOCAL_ADDRESS_FAMILY_ERROR as appropriate. Do not equate TCP OPEN with a working SSH service.
-4. **Try reachable candidates in file order.** For each OPEN candidate, use the same dedicated identity and the existing SSH login `sc50837@BSCC-A`; do not create or replace keys. Use a bounded connection timeout and one attempt. A TCP-open endpoint that resets before the SSH banner is a failed candidate; continue to the next OPEN candidate. An authentication failure is not a reason to recreate keys: record the exact stage and continue to other listed candidates where safe.
-5. **Verify host identity before trusting a new hostname/port.** Obtain the presented host key and compare its SHA-256 fingerprint to the trusted baseline `SHA256:UsQxLMhhInxyp2gEfcYBUMBiJP2Pcfp+4LliI03orZ0`. Do not use `StrictHostKeyChecking=no`. If the fingerprint differs or cannot be verified, stop on that candidate and do not add/accept it. Only after an exact match may its host-key record be added to the dedicated known-hosts file.
-6. **Stop on first real login success.** A candidate is successful only when the remote read-only identity command exits 0 and `whoami` returns `sc50837`; also record `hostname -f` and `pwd -P`. Do not continue scanning after this success.
+4. **Try reachable candidates in file order.** For each OPEN candidate, use the same dedicated identity and the existing SSH login `<resolved-ssh-user>@BSCC-A`; do not create or replace keys. Use a bounded connection timeout and one attempt. A TCP-open endpoint that resets before the SSH banner is a failed candidate; continue to the next OPEN candidate. An authentication failure is not a reason to recreate keys: record the exact stage and continue to other listed candidates where safe.
+5. **Verify host identity before trusting a new hostname/port.** Obtain the presented host key and compare its SHA-256 fingerprint to the trusted baseline `[fingerprint stored locally]`. Do not use `StrictHostKeyChecking=no`. If the fingerprint differs or cannot be verified, stop on that candidate and do not add/accept it. Only after an exact match may its host-key record be added to the dedicated known-hosts file.
+6. **Stop on first real login success.** A candidate is successful only when the remote read-only identity command exits 0 and `whoami` matches the effective SSH `User`; also record `hostname -f` and `pwd -P`. Do not continue scanning after this success.
 7. **Persist a successful failover safely.** When the task requires normal future use of alias `bscc-a`, back up the dedicated config, change only `HostName` and `Port` inside `Host bscc-a` to the successfully authenticated endpoint, preserve `User`, `IdentityFile`, host-key checking and all unrelated entries, inspect the minimal diff, and retest the original alias. Roll back exactly if the alias retest fails. Do not edit the global SSH config.
 8. **Report useful failure evidence.** If no candidate succeeds, report the per-entry TCP/SSH stage and exact cause. Say “none of the listed endpoints worked in this network state” rather than simply “cannot connect”; do not infer that the cluster or account is down. Do not silently switch to an unlisted IP or hostname.
 
@@ -72,7 +72,7 @@ $SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
 & $SshExe -F $SshConfig bscc-a "whoami; hostname -f; pwd -P"
 ~~~
 
-Expected login identity is sc50837. The actual login-node name can change between connections.
+Expected login identity is the effective `User` resolved from the dedicated SSH alias. The actual login-node name can change between connections.
 
 For SCP, pass the same config explicitly:
 
@@ -88,7 +88,7 @@ Never use SSH/SCP without -F config_bscc_a in automated operations, because that
 
 Observed on 2026-11-11:
 - Slurm 23.11.8.
-- Account association: account `newbscc-a`, QoS `normal`.
+- Account association: account `<account-from-live-association>`, QoS `normal`.
 - The inspected partitions `amd_test`, `amd_256`, `MS1`, and `MS2` allow all accounts and QoS values in their current ACL fields; each reported `Default=NO`.
 - `amd_256` is the preferred default partition to evaluate first for new work, subject to a fresh live availability/time-limit check and workload fit.
 - `amd_test` is a fallback for short tests that fit its 30-minute limit, not the default. Never choose a partition solely from a historical capacity snapshot.
@@ -150,7 +150,7 @@ For a connectivity, identity, queue, job-state, storage, module, or log question
 $SshExe = "$env:WINDIR\System32\OpenSSH\ssh.exe"
 $SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
 
-& $SshExe -F $SshConfig bscc-a "squeue -u sc50837"
+& $SshExe -F $SshConfig bscc-a "squeue -u "$(id -un)""
 & $SshExe -F $SshConfig bscc-a "sinfo -o '%P %a %l %D %C'"
 ~~~
 
@@ -171,8 +171,8 @@ The script also contains conditional handling for /public3 and /public4 because 
 When the user requests a named calculation:
 
 1. Resolve the active local project root and exact primary application input. Inventory only the files referenced by the input.
-2. Read the project's hpc-project.json when present. The BSCC-A remote root remains fixed at `/public1/home/sc50837/wcl`; a project config may select only a subdirectory beneath that root and may never override or escape it.
-3. Verify that the resolved target remains under `/public1/home/sc50837/wcl`, and that the chosen job directory is new or explicitly approved for reuse. Check filesystem quota/space at initial setup, before unusually large uploads, or after a storage-related error—not on every ordinary submission. Never overwrite remote data silently.
+2. Read the project's hpc-project.json when present. The BSCC-A remote root remains fixed at `/public1/home/<resolved-ssh-user>/wcl`; a project config may select only a subdirectory beneath that root and may never override or escape it.
+3. Verify that the resolved target remains under `/public1/home/<resolved-ssh-user>/wcl`, and that the chosen job directory is new or explicitly approved for reuse. Check filesystem quota/space at initial setup, before unusually large uploads, or after a storage-related error—not on every ordinary submission. Never overwrite remote data silently.
 4. Upload an explicit file list with SCP. Do not recursively upload the whole project, hidden folders, unrelated outputs, checkpoints, or local environments by default.
 5. For Linux-executed files, normalize a local staging copy to UTF-8 without BOM and LF-only. Never alter the user's original file just to change line endings.
 6. Verify each transferred file with SHA-256 on both ends and record the exact input/script hashes.
@@ -196,7 +196,7 @@ Reuse the verified connection, account, storage, and software profiles. A new in
 6. Enforce the privacy directives in every generated batch script. Use the reusable header at `.agents/skills/bscc-a-hpc-workflow/templates/slurm-privacy-header.sbatch`: exactly `#SBATCH --job-name=wcl`, generic stdout/stderr paths `wcl-%j.out` and `wcl-%j.err` under `wcl/hpc/logs/`, and an opaque, non-descriptive remote working-directory ID under `wcl/hpc/jobs/`. Set `umask 077` in the submitting shell before `sbatch` and again near the start of the batch script. Ensure `hpc/logs` exists with mode 700 before submission so scheduler-created log files remain inside a private directory. Refuse submission if the job name, working directory, stdout/stderr path, or other scheduler-visible directive exposes workload identity.
 7. Submit only when the user has authorized execution. Capture the Job ID returned by `sbatch`.
 
-The current verified account profile is `newbscc-a` / QoS `normal`. Do not run `sacctmgr` on every submission. Refresh it only during initial setup, after an account/QoS/partition change, or when Slurm reports an association or permission error.
+The current verified account profile is `<account-from-live-association>` / QoS `normal`. Do not run `sacctmgr` on every submission. Refresh it only during initial setup, after an account/QoS/partition change, or when Slurm reports an association or permission error.
 
 The ordinary fast path must not run full-node inventory (`sinfo -N`), full account discovery (`sacctmgr`), quota scans (`lfs quota`), broad module discovery, or dynamic-library scans on every task. These checks add cost without value when the relevant configuration is unchanged.
 
@@ -252,11 +252,11 @@ Default local destination is the directory containing the primary local applicat
 - Never expose private keys, passphrases, access tokens, or unrelated users' data.
 - Slurm job names are a privacy invariant: every new job must use exactly `--job-name=wcl`; never append a task, software, project, or system identifier.
 - A generic job name does not hide username, partition, resource request, elapsed time, or other scheduler metadata. Protect file contents with filesystem permissions; do not describe dot-prefixed names as access control.
-- New remote operational directories must be visible (not dot-prefixed) and live under `/public1/home/sc50837/wcl/hpc/`; Slurm working directories must use opaque run IDs, not descriptive task names.
+- New remote operational directories must be visible (not dot-prefixed) and live under `/public1/home/<resolved-ssh-user>/wcl/hpc/`; Slurm working directories must use opaque run IDs, not descriptive task names.
 
 ## Current validation boundary
 
-All BSCC-A project artifacts and test runs are constrained to `/public1/home/sc50837/wcl`. The failed v1 Job 12475257 (2026-11-12) stopped in test-harness initialization: `set -u` exposed an unset optional `PAMENV` in the site Modules script, and Gaussian needed `g16root` set before its profile was sourced. Those failures did not test the applications.
+All BSCC-A project artifacts and test runs are constrained to `/public1/home/<resolved-ssh-user>/wcl`. The failed v1 Job 12475257 (2026-11-12) stopped in test-harness initialization: `set -u` exposed an unset optional `PAMENV` in the site Modules script, and Gaussian needed `g16root` set before its profile was sourced. Those failures did not test the applications.
 
 The corrected v2 fan-out suite was uploaded, SHA-256 verified, syntax-checked, and submitted once. Its nine Job IDs and outcomes are documented in `tests/batch/software-batch-v2/README.md`; do not rerun its dispatcher or overwrite its preserved results.
 
