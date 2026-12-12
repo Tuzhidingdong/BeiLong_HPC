@@ -265,6 +265,19 @@ class MultiEngineCallableTests(unittest.TestCase):
                 api.validate_lammps_sidecars(primary, [])
         self.assertEqual(caught.exception.code, "LAMMPS_WORKDIR_CHANGE_UNSUPPORTED")
 
+    def test_lammps_if_branch_jump_scripts_are_in_dependency_closure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            deck = root / "in.lammps"
+            deck.write_text(
+                'if "$x > 0" then "jump hidden.in finish" else "print done"\\n',
+                encoding="utf-8",
+            )
+            primary = {"local_path": str(deck), "remote_path": "files/in.lammps"}
+            with self.assertRaises(api.InterfaceError) as caught:
+                api.validate_lammps_sidecars(primary, [])
+        self.assertEqual(caught.exception.code, "LAMMPS_SIDECAR_NOT_DECLARED")
+
     def test_lammps_jump_script_is_scanned_for_nested_sidecars(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
