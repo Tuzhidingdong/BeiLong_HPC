@@ -325,7 +325,7 @@ class MultiEngineCallableTests(unittest.TestCase):
     def test_lammps_percent_file_pattern_is_rejected_as_non_literal(self):
         with tempfile.TemporaryDirectory() as temp:
             deck = Path(temp) / "in.lammps"
-            deck.write_text("read_data data.%\\n", encoding="utf-8")
+            deck.write_text("read_data data.%", encoding="utf-8")
             primary = {"local_path": str(deck), "remote_path": "files/in.lammps"}
             with self.assertRaises(api.InterfaceError) as caught:
                 api.validate_lammps_sidecars(primary, [])
