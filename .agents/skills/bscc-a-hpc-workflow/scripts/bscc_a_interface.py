@@ -887,6 +887,20 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(claimed, str) or not SHA_RE.fullmatch(claimed.lower()):
         raise InterfaceError("PACKAGE_DIGEST_REQUIRED", "top-level package_sha256 must be a 64-character SHA-256", EXIT_INVALID)
     computed = contract_package_digest(shared_package)
+    engine_name = resolve_engine_name(
+        request.get("engine_name"),
+        shared_package.get("engine_name"),
+        shared_package.get("calculation_operation"),
+    )
+    calculation_operation = shared_package.get("calculation_operation")
+    if calculation_operation not in ENGINE_OPERATIONS.get(engine_name, frozenset()) and not (
+        request.get("operation") == "validate_input" and calculation_operation == "cp2k.validate_input"
+    ):
+        raise InterfaceError(
+            "UNSUPPORTED_CALCULATION_OPERATION",
+            f"{calculation_operation!r} is not a supported operation for engine {engine_name!r}",
+            EXIT_BLOCKED,
+        )
     if claimed.lower() != computed:
         raise InterfaceError("PACKAGE_DIGEST_MISMATCH", "package_sha256 differs from Pipeline's canonical immutable package identity", EXIT_BLOCKED,
                              {"computed_package_sha256": computed})
@@ -937,21 +951,34 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
             "local_path": str(resolved), "remote_path": remote_rel, "sha256": digest,
             "size_bytes": size, "artifact_id": artifact_id.strip(),
             "format_id": format_id.strip(), "role": role.strip(),
+            "package_group": item.get("package_group"),
         }
         manifest.append(row)
         by_remote[remote_rel] = row
         by_local[str(resolved)] = row
 
-    primary_rows = [x for x in manifest if x["role"] in {"primary_input", "cp2k_input"}]
+    primary_roles = {"primary_input", f"{engine_name}_input"}
+    if engine_name == "cp2k":
+        primary_roles.add("cp2k_input")
+    primary_rows = [x for x in manifest if x["role"] in primary_roles]
     if not primary_rows:
-        input_candidates = [x for x in manifest if x["remote_path"].startswith("inputs/")]
-        deck_candidates = [x for x in input_candidates if Path(x["local_path"]).suffix.lower() in {".inp", ".cp2k"}]
+        allowed_suffixes = {
+            "cp2k": {".inp", ".cp2k"},
+            "orca": {".inp"},
+            "lammps": {".lmp", ".lammps", ".in"},
+        }[engine_name]
+        input_candidates = [x for x in manifest if x.get("package_group") == "input"]
+        deck_candidates = [x for x in input_candidates if Path(x["local_path"]).suffix.lower() in allowed_suffixes]
         if len(deck_candidates) == 1:
             primary_rows = deck_candidates
             deck_candidates[0]["role"] = "primary_input"
     if len(primary_rows) != 1:
-        raise InterfaceError("PRIMARY_INPUT_AMBIGUOUS", "Exactly one primary CP2K input must be identified by role or unique .inp file", EXIT_INVALID)
+        raise InterfaceError("PRIMARY_INPUT_AMBIGUOUS", f"Exactly one {engine_name} primary input must be identified by role or a unique supported input file", EXIT_INVALID)
     primary = primary_rows[0]
+    if primary["role"] != "primary_input":
+        primary["role"] = "primary_input"
+    if engine_name == "lammps":
+        validate_lammps_sidecars(primary, manifest)
 
     operation = request.get("operation")
     is_validate_input = operation == "validate_input"
@@ -968,13 +995,22 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
             raise InterfaceError("VALIDATION_OPERATION_MISMATCH", "validate_input requires calculation_operation=cp2k.validate_input", EXIT_INVALID)
     else:
         resources = validate_resources(package.get("resource_profile"))
-        for field in ("software", "module", "executable", "launch_command_template"):
+        required_profile_fields = ["software", "module"]
+        if engine_name == "cp2k":
+            required_profile_fields.extend(["executable", "launch_command_template"])
+        elif engine_name == "lammps":
+            required_profile_fields.extend(["executable", "mpi_launcher"])
+        for field in required_profile_fields:
             value = resources.get(field)
             if not isinstance(value, str) or not value.strip() or any(c in value for c in "\r\n\x00"):
-                raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", f"Local resource profile must define a safe single-line {field}", EXIT_BLOCKED)
+                raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", f"Local {engine_name} resource profile must define a safe single-line {field}", EXIT_BLOCKED)
             resources[field] = value.strip()
-        if resources["software"].lower() != "cp2k":
-            raise InterfaceError("SOFTWARE_PROFILE_MISMATCH", "This callable version currently supports the CP2K workflow only", EXIT_BLOCKED)
+        if resources["software"].lower() != engine_name:
+            raise InterfaceError("SOFTWARE_PROFILE_MISMATCH", f"Resource profile software must match engine_name={engine_name}", EXIT_BLOCKED)
+        if engine_name == "lammps" and resources["mpi_launcher"] not in {"srun", "mpirun"}:
+            raise InterfaceError("LAMMPS_MPI_LAUNCHER_INVALID", "LAMMPS mpi_launcher must be explicitly configured as srun or mpirun", EXIT_BLOCKED)
+        if engine_name == "lammps" and PurePosixPath(primary["remote_path"]).name != "in.lammps":
+            raise InterfaceError("LAMMPS_INPUT_NAME_REQUIRED", "LAMMPS primary input must be named in.lammps so the generated launcher uses the contracted -in in.lammps argument", EXIT_BLOCKED)
     if not isinstance(package.get("calculation_operation"), str) or not package["calculation_operation"].strip():
         raise InterfaceError("CALCULATION_OPERATION_REQUIRED", "package.calculation_operation is required", EXIT_INVALID)
     if package.get("purpose", "production") not in {"smoke", "production", "benchmark"}:
@@ -1021,6 +1057,7 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
 
     normalized = {
         "package_id": package_id.strip(),
+        "engine_name": engine_name,
         "claimed_package_sha256": claimed.lower(),
         "package_sha256": computed,
         # The authorization receipt is bound to the user-confirmed source
@@ -1038,7 +1075,7 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
         "calculation_operation": package["calculation_operation"].strip(),
         "software": resources["software"],
         "module": resources["module"],
-        "executable": resources["executable"],
+        "executable": resources.get("executable") or ("orca" if engine_name == "orca" else None),
         "workload_class": str(resources.get("workload_class") or ""),
         "purpose": package.get("purpose", resources.get("purpose", "production")),
         "resource_profile": resources,
@@ -2162,7 +2199,7 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
         if (
             not isinstance(authorized_operation, str)
             or authorized_operation != package_operation
-            or authorized_operation not in CP2K_CALCULATION_RUN_TYPES
+            or authorized_operation not in CALCULATION_RUN_TYPES
         ):
             raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "backend_existing_user_authorization must bind a registered calculation operation exactly", EXIT_BLOCKED)
         return
@@ -2279,6 +2316,9 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     execution_target = report.get("execution_target")
     report_structure = report.get("structure")
     binding_resources = binding.get("resources")
+    engine_name = package.get("engine_name") or str(package.get("calculation_operation", "")).split(".", 1)[0]
+    engine_version_key = "cp2k_version" if engine_name == "cp2k" else f"{engine_name}_version"
+    report_version_key = "target_cp2k_version" if engine_name == "cp2k" else f"target_{engine_name}_version"
     if (
         not isinstance(execution_target, dict)
         or not isinstance(report_structure, dict)
@@ -2295,7 +2335,7 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
         or execution_target.get("backend") != BACKEND_ID
         or binding_resources != execution_target.get("resources")
         or str(binding_resources.get("profile") or "") != str(receipt.get("resource_profile"))
-        or binding.get("cp2k_version") != report.get("target_cp2k_version")
+        or binding.get(engine_version_key) != report.get(report_version_key)
         or binding.get("structure_sha256") != report_structure.get("sha256")
         or binding.get("structure_target_id") != report.get("structure_target_id")
     ):
@@ -2322,9 +2362,9 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
         raise InterfaceError("AUTHORIZATION_CASE_MISMATCH", "Selected task is not the exact validated case/deck", EXIT_BLOCKED)
     if selected.get("workflow_operation") != package.get("calculation_operation"):
         raise InterfaceError("AUTHORIZATION_OPERATION_MISMATCH", "Selected case operation differs from the backend package operation", EXIT_BLOCKED)
-    expected_run_type = CP2K_CALCULATION_RUN_TYPES.get(str(package.get("calculation_operation")))
+    expected_run_type = CALCULATION_RUN_TYPES.get(str(package.get("calculation_operation")))
     if not expected_run_type or str(selected.get("run_type") or "").upper() != expected_run_type:
-        raise InterfaceError("AUTHORIZATION_RUN_TYPE_MISMATCH", "Selected deck run type is not authorized for this calculation operation", EXIT_BLOCKED)
+        raise InterfaceError("AUTHORIZATION_RUN_TYPE_MISMATCH", "Selected calculation run type is not authorized for this engine operation", EXIT_BLOCKED)
 
     case_dependencies = selected.get("dependencies") or []
     if not isinstance(case_dependencies, list):
@@ -2358,9 +2398,12 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
     if primary_path.is_symlink() or not primary_path.is_file() or sha256_file(primary_path) != receipt.get("deck_sha256"):
         raise InterfaceError("AUTHORIZATION_DECK_BYTES_MISMATCH", "Submitted deck bytes changed after package validation", EXIT_BLOCKED)
 
+    executable_path_key = f"{engine_name}_executable_path"
+    executable_sha_key = f"{engine_name}_executable_sha256"
+    binding_executable_key = f"{engine_name}_executable"
     executable_identities = {
-        (str(item.get("linter", {}).get("cp2k_executable_path") or ""),
-         str(item.get("linter", {}).get("cp2k_executable_sha256") or "").lower())
+        (str(item.get("linter", {}).get(executable_path_key) or ""),
+         str(item.get("linter", {}).get(executable_sha_key) or "").lower())
         for item in cases
     }
     expected_executable = next(iter(executable_identities)) if len(executable_identities) == 1 else None
@@ -2368,9 +2411,9 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
         not expected_executable
         or not expected_executable[0]
         or not re.fullmatch(r"[0-9a-f]{64}", expected_executable[1])
-        or binding.get("cp2k_executable") != {"path": expected_executable[0], "sha256": expected_executable[1]}
+        or binding.get(binding_executable_key) != {"path": expected_executable[0], "sha256": expected_executable[1]}
     ):
-        raise InterfaceError("AUTHORIZATION_EXECUTABLE_MISMATCH", "Confirmed CP2K executable identity is incomplete or inconsistent", EXIT_BLOCKED)
+        raise InterfaceError("AUTHORIZATION_EXECUTABLE_MISMATCH", f"Confirmed {engine_name.upper()} executable identity is incomplete or inconsistent", EXIT_BLOCKED)
 
 
 def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any]:
