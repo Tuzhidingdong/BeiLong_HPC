@@ -74,9 +74,18 @@
       "type": "object",
       "description": "Optional request-level resource reductions. If package.resource_overrides is also present, both objects must be identical. Applies only to prepare and submit.",
       "properties": {
-        "ntasks": {"type": "integer", "minimum": 1},
-        "cpus_per_task": {"type": "integer", "minimum": 1},
-        "memory": {"type": "string", "pattern": "^[1-9][0-9]*[KkMmGgTtPp]?$"}
+        "ntasks": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cpus_per_task": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "memory": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*[KkMmGgTtPp]?$"
+        }
       },
       "additionalProperties": false
     },
@@ -121,37 +130,97 @@
             "receipt": {
               "type": "object",
               "required": [
-                "source_kind", "package_path", "authorization_path", "validation_report_path",
-                "authorization_id", "authorization_digest", "validation_report_digest",
-                "package_digest", "runtime_config_sha256", "case_id", "deck_sha256",
-                "dependencies", "backend_id", "resource_profile"
+                "source_kind",
+                "package_path",
+                "authorization_path",
+                "validation_report_path",
+                "authorization_id",
+                "authorization_digest",
+                "validation_report_digest",
+                "package_digest",
+                "runtime_config_sha256",
+                "case_id",
+                "deck_sha256",
+                "dependencies",
+                "backend_id",
+                "resource_profile"
               ],
               "properties": {
-                "source_kind": {"const": "USER_SUPPLIED"},
-                "package_path": {"type": "string", "minLength": 1, "description": "Private local path; request file is private and this path is never returned."},
-                "authorization_path": {"type": "string", "minLength": 1, "description": "Private local path to the persisted existing authorization record."},
-                "validation_report_path": {"type": "string", "minLength": 1, "description": "Private local path to the persisted immutable validation report."},
-                "authorization_id": {"type": "string", "minLength": 1},
-                "authorization_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                "validation_report_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                "package_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                "runtime_config_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                "case_id": {"type": "string", "minLength": 1},
-                "deck_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                "source_kind": {
+                  "const": "USER_SUPPLIED"
+                },
+                "package_path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Private local path; request file is private and this path is never returned."
+                },
+                "authorization_path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Private local path to the persisted existing authorization record."
+                },
+                "validation_report_path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Private local path to the persisted immutable validation report."
+                },
+                "authorization_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "authorization_digest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "validation_report_digest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "package_digest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "runtime_config_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "case_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "deck_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
                 "dependencies": {
                   "type": "array",
                   "items": {
                     "type": "object",
-                    "required": ["path", "sha256"],
+                    "required": [
+                      "path",
+                      "sha256"
+                    ],
                     "properties": {
-                      "path": {"type": "string", "minLength": 1},
-                      "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+                      "path": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
                     },
                     "additionalProperties": false
                   }
                 },
-                "backend_id": {"type": "string", "minLength": 1},
-                "resource_profile": {"type": "string", "minLength": 1}
+                "backend_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "resource_profile": {
+                  "type": "string",
+                  "minLength": 1
+                }
               },
               "additionalProperties": false
             }
@@ -171,6 +240,14 @@
         "string",
         "null"
       ]
+    },
+    "engine_name": {
+      "enum": [
+        "cp2k",
+        "orca",
+        "lammps"
+      ],
+      "description": "Optional engine declaration. When supplied it must match the package-level engine_name and the calculation_operation prefix; omitted legacy CP2K requests are inferred from calculation_operation."
     }
   },
   "$defs": {
@@ -211,9 +288,18 @@
           "type": "object",
           "description": "Optional reductions beneath the local BeiLong profile ceiling; cannot change partition, nodes, account, QoS, GRES, SSH or any other backend setting.",
           "properties": {
-            "ntasks": {"type": "integer", "minimum": 1},
-            "cpus_per_task": {"type": "integer", "minimum": 1},
-            "memory": {"type": "string", "pattern": "^[1-9][0-9]*[KkMmGgTtPp]?$"}
+            "ntasks": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "cpus_per_task": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "memory": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*[KkMmGgTtPp]?$"
+            }
           },
           "additionalProperties": false
         },
@@ -240,6 +326,14 @@
         "backend_options": {
           "type": "object",
           "additionalProperties": true
+        },
+        "engine_name": {
+          "enum": [
+            "cp2k",
+            "orca",
+            "lammps"
+          ],
+          "description": "Optional package engine declaration. It must match the top-level engine_name when both are supplied and must match calculation_operation before backend work starts."
         }
       },
       "additionalProperties": true
@@ -381,8 +475,20 @@
         ],
         "not": {
           "anyOf": [
-            {"required": ["resource_overrides"]},
-            {"properties": {"package": {"required": ["resource_overrides"]}}}
+            {
+              "required": [
+                "resource_overrides"
+              ]
+            },
+            {
+              "properties": {
+                "package": {
+                  "required": [
+                    "resource_overrides"
+                  ]
+                }
+              }
+            }
           ]
         }
       }
