@@ -259,7 +259,7 @@ class MultiEngineCallableTests(unittest.TestCase):
     def test_lammps_shell_cd_is_blocked_before_sidecar_path_resolution(self):
         with tempfile.TemporaryDirectory() as temp:
             deck = Path(temp) / "in.lammps"
-            deck.write_text("shell cd subdir\\nread_data system.data\\n", encoding="utf-8")
+            deck.write_text("shell cd subdir\nread_data system.data\n", encoding="utf-8")
             primary = {"local_path": str(deck), "remote_path": "files/in.lammps"}
             with self.assertRaises(api.InterfaceError) as caught:
                 api.validate_lammps_sidecars(primary, [])
@@ -270,8 +270,8 @@ class MultiEngineCallableTests(unittest.TestCase):
             root = Path(temp)
             deck = root / "in.lammps"
             jump_script = root / "later.in"
-            deck.write_text("jump later.in finish\\n", encoding="utf-8")
-            jump_script.write_text("read_data hidden.data\\n", encoding="utf-8")
+            deck.write_text("jump later.in finish\n", encoding="utf-8")
+            jump_script.write_text("read_data hidden.data\n", encoding="utf-8")
             manifest = [{
                 "local_path": str(jump_script),
                 "remote_path": "files/later.in",
