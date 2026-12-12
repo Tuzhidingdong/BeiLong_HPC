@@ -436,7 +436,7 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
 
     potential_suffixes = (
         ".eam", ".meam", ".tersoff", ".sw", ".reax", ".reaxff",
-        ".snap", ".pace", ".table", ".potential", ".pot",
+        ".snap", ".pace", ".table", ".potential", ".pot", ".alloy",
     )
     references: list[tuple[str, str]] = []
     for raw_line in source.splitlines():
@@ -522,9 +522,11 @@ def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
         "backend_job_reference": shared.get("backend_job_reference"),
         "prepared_reference": shared.get("prepared_reference"),
     }
-    if operation in {"preflight", "capabilities"}:
+    if operation == "capabilities" or (
+        operation == "preflight" and not isinstance(shared.get("package"), dict)
+    ):
         return internal
-    if operation in {"prepare", "submit", "validate_input", "status", "reconcile", "collect"} and isinstance(shared.get("package"), dict):
+    if operation in {"preflight", "prepare", "submit", "validate_input", "status", "reconcile", "collect"} and isinstance(shared.get("package"), dict):
         pass
     elif operation in {"prepare", "submit", "validate_input"}:
         raise InterfaceError("PACKAGE_REQUIRED", "This operation requires the immutable package object", EXIT_INVALID)
@@ -975,7 +977,7 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
     if len(primary_rows) != 1:
         raise InterfaceError("PRIMARY_INPUT_AMBIGUOUS", f"Exactly one {engine_name} primary input must be identified by role or a unique supported input file", EXIT_INVALID)
     primary = primary_rows[0]
-    if primary["role"] != "primary_input":
+    if engine_name != "cp2k" and primary["role"] != "primary_input":
         primary["role"] = "primary_input"
     if engine_name == "lammps":
         validate_lammps_sidecars(primary, manifest)
