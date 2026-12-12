@@ -270,7 +270,7 @@ class MultiEngineCallableTests(unittest.TestCase):
             root = Path(temp)
             deck = root / "in.lammps"
             deck.write_text(
-                'if "$x > 0" then "jump hidden.in finish" else "print done"\\n',
+                'if "$x > 0" then "jump hidden.in finish" else "print done"\n',
                 encoding="utf-8",
             )
             primary = {"local_path": str(deck), "remote_path": "files/in.lammps"}
