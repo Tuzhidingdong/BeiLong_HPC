@@ -440,10 +440,34 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
         ".eam.fs", ".eam.cd",
     )
     references: list[tuple[str, str]] = []
+    # LAMMPS treats an ampersand at the physical end of a line as a
+    # continuation marker. Join those lines before scanning command
+    # arguments, otherwise a pair_coeff potential filename on the next line
+    # can escape the dependency-closure check.
+    logical_lines: list[str] = []
+    pending = ""
     for raw_line in source.splitlines():
         line = raw_line.split("#", 1)[0].strip()
         if not line:
             continue
+        continued = "#" not in raw_line and raw_line.rstrip().endswith("&")
+        if continued:
+            line = line[:-1].rstrip()
+        combined = f"{pending} {line}".strip() if pending else line
+        if continued:
+            pending = combined
+            continue
+        if combined:
+            logical_lines.append(combined)
+        pending = ""
+    if pending:
+        raise InterfaceError(
+            "LAMMPS_INPUT_SYNTAX_INVALID",
+            "LAMMPS input ends with an incomplete ampersand continuation",
+            EXIT_BLOCKED,
+        )
+
+    for line in logical_lines:
         try:
             tokens = shlex.split(line, comments=False, posix=True)
         except ValueError as exc:
