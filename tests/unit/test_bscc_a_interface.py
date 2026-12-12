@@ -1510,6 +1510,31 @@ The offending line contained confidential coordinates
             api.ssh_defaults({"connection": {"alias": "bscc-a", "ssh_config": "no"}})
         self.assertEqual(error.exception.code, "CONNECTION_OVERRIDE_DENIED")
 
+    def test_remote_user_and_workspace_are_resolved_from_dedicated_ssh_alias(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            ssh_dir = home / ".ssh"
+            ssh_dir.mkdir()
+            config = ssh_dir / "config_bscc_a"
+            config.write_text("Host bscc-a\\n  HostName gateway.example.invalid\\n  User synthetic-user\\n", encoding="utf-8")
+            previous = (api.REMOTE_USER, api.REMOTE_ROOT, api.REMOTE_JOBS, api.REMOTE_LOGS)
+            completed = subprocess.CompletedProcess(
+                args=["ssh"], returncode=0, stdout="user synthetic-user\\nhostname gateway.example.invalid\\n", stderr=""
+            )
+            try:
+                with mock.patch.object(api.Path, "home", return_value=home), mock.patch.object(
+                    api.subprocess, "run", return_value=completed
+                ) as run:
+                    resolved = api.ssh_defaults({"connection": {"alias": "bscc-a"}})
+                self.assertEqual(resolved[0], str(config))
+                self.assertEqual(api.REMOTE_USER, "synthetic-user")
+                self.assertEqual(api.REMOTE_ROOT, "/public1/home/synthetic-user/wcl")
+                self.assertEqual(api.REMOTE_JOBS, "/public1/home/synthetic-user/wcl/hpc/jobs")
+                self.assertEqual(api.REMOTE_LOGS, "/public1/home/synthetic-user/wcl/hpc/logs")
+                self.assertEqual(run.call_args.args[0][-4:], ["-G", "-F", str(config), "bscc-a"])
+            finally:
+                api.configure_remote_identity(previous[0])
+
     def test_response_normalizes_mapping_diagnostics_to_schema_objects(self):
         payload = api.response(
             "BLOCKED", code="INPUT_DIGEST_MISMATCH", message="Input digest mismatch",
