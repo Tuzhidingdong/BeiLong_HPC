@@ -256,6 +256,34 @@ class MultiEngineCallableTests(unittest.TestCase):
                 )
         self.assertEqual(caught.exception.code, "LAMMPS_SIDECAR_NOT_DECLARED")
 
+    def test_lammps_shell_cd_is_blocked_before_sidecar_path_resolution(self):
+        with tempfile.TemporaryDirectory() as temp:
+            deck = Path(temp) / "in.lammps"
+            deck.write_text("shell cd subdir\\nread_data system.data\\n", encoding="utf-8")
+            primary = {"local_path": str(deck), "remote_path": "files/in.lammps"}
+            with self.assertRaises(api.InterfaceError) as caught:
+                api.validate_lammps_sidecars(primary, [])
+        self.assertEqual(caught.exception.code, "LAMMPS_WORKDIR_CHANGE_UNSUPPORTED")
+
+    def test_lammps_jump_script_is_scanned_for_nested_sidecars(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            deck = root / "in.lammps"
+            jump_script = root / "later.in"
+            deck.write_text("jump later.in finish\\n", encoding="utf-8")
+            jump_script.write_text("read_data hidden.data\\n", encoding="utf-8")
+            manifest = [{
+                "local_path": str(jump_script),
+                "remote_path": "files/later.in",
+                "package_group": "dependency",
+            }]
+            with self.assertRaises(api.InterfaceError) as caught:
+                api.validate_lammps_sidecars(
+                    {"local_path": str(deck), "remote_path": "files/in.lammps"},
+                    manifest,
+                )
+        self.assertEqual(caught.exception.code, "LAMMPS_SIDECAR_NOT_DECLARED")
+
     def test_lammps_pair_coeff_sidecar_is_detected_after_ampersand_continuation(self):
         with tempfile.TemporaryDirectory() as temp:
             deck = Path(temp) / "in.lammps"
