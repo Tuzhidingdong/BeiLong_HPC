@@ -443,7 +443,7 @@ class MultiEngineCallableTests(unittest.TestCase):
         }
 
     def test_install_batch_script_normalizes_crlf_and_writes_lf_bytes(self):
-        rendered = "#!/usr/bin/env bash\\r\\n#SBATCH --job-name=wcl\\r\\nprintf 'ready'\\n"
+        rendered = "#!/usr/bin/env bash\r\n#SBATCH --job-name=wcl\r\nprintf 'ready'\n"
         with tempfile.TemporaryDirectory() as temp:
             package = {
                 "project_root": temp,
@@ -456,10 +456,10 @@ class MultiEngineCallableTests(unittest.TestCase):
             generated_path = Path(package["files"][0]["local_path"])
             generated_bytes = generated_path.read_bytes()
 
-        self.assertNotIn(b"\\r\\n", generated_bytes)
+        self.assertNotIn(b"\r\n", generated_bytes)
         self.assertEqual(
             generated_bytes,
-            rendered.replace("\\r\\n", "\\n").encode("utf-8"),
+            rendered.replace("\r\n", "\n").encode("utf-8"),
         )
 
     def test_orca_slurm_template_resolves_absolute_executable_without_mpi_wrapper(self):
