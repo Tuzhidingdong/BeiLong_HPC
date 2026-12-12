@@ -457,6 +457,7 @@ class MultiEngineCallableTests(unittest.TestCase):
             generated_bytes = generated_path.read_bytes()
 
         self.assertNotIn(b"\r\n", generated_bytes)
+        self.assertNotIn(b"\r", generated_bytes)
         self.assertEqual(
             generated_bytes,
             rendered.replace("\r\n", "\n").encode("utf-8"),
