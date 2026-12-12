@@ -505,15 +505,15 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
                         if branch_tokens and branch_tokens[0].lower() in {
                             "if", "read_data", "read_restart", "read_dump", "rerun",
                             "include", "jump", "molecule", "variable", "plugin",
-                            "pair_coeff", "shell",
+                            "pair_coeff", "shell", "python",
                         }:
                             command_queue.append(branch_tokens)
                     continue
 
-                if command == "shell" and len(command_tokens) > 1 and command_tokens[1].lower() == "cd":
+                if command in {"shell", "python"}:
                     raise InterfaceError(
-                        "LAMMPS_WORKDIR_CHANGE_UNSUPPORTED",
-                        "LAMMPS shell cd is unsupported because package dependency paths are bound to the primary input working directory",
+                        "LAMMPS_DYNAMIC_IO_UNSUPPORTED",
+                        f"LAMMPS {command} commands are unsupported because their file/system access cannot be statically bounded by the package dependency manifest",
                         EXIT_BLOCKED,
                     )
 
@@ -543,8 +543,15 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
                         else:
                             references.append(("molecule", token))
                             index += 1
-                elif command == "variable" and len(command_tokens) > 3:
-                    if command_tokens[2].lower() in {"file", "atomfile"}:
+                elif command == "variable" and len(command_tokens) > 2:
+                    variable_style = command_tokens[2].lower()
+                    if variable_style == "python":
+                        raise InterfaceError(
+                            "LAMMPS_DYNAMIC_IO_UNSUPPORTED",
+                            "LAMMPS python-style variables are unsupported because their file/system access cannot be statically bounded by the package dependency manifest",
+                            EXIT_BLOCKED,
+                        )
+                    if variable_style in {"file", "atomfile"} and len(command_tokens) > 3:
                         references.append(("variable", command_tokens[3]))
                 elif command == "plugin" and len(command_tokens) > 2 and command_tokens[1].lower() == "load":
                     references.append(("plugin", command_tokens[2]))
@@ -559,7 +566,7 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
                         # SELF re-opens the current script; the scanned set prevents loops.
                         pending_scripts.append(script)
                         continue
-                    if any(marker in raw_reference for marker in ("$", chr(96), "*", "?", "[", "]")):
+                    if any(marker in raw_reference for marker in ("$", chr(96), "*", "?", "[", "]", "%")):
                         raise InterfaceError(
                             "LAMMPS_SIDECAR_PATH_INVALID",
                             f"LAMMPS {reference_type} sidecar paths must be literal relative paths",
