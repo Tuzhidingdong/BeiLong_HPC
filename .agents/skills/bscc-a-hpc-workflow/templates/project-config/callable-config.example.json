@@ -25,7 +25,15 @@
       },
       "policy": "Each override may only reduce its corresponding local profile limit. Partition, nodes, account, qos, gres, SSH and paths are never overrideable."
     },
-    "engine_profiles": "Resource profiles are keyed by their backend-local ID and must declare software equal to engine_name plus an owner-approved module string. ORCA profiles declare software=orca and module; ORCA uses the %pal nprocs block in its input and the callable resolves which orca at batch runtime. LAMMPS profiles declare software=lammps, module, executable, and mpi_launcher=srun or mpirun. Do not populate these values until the target cluster probe has verified module names and versions.",
+    "engine_profiles": "Resource profiles are keyed by their backend-local ID and must declare software equal to engine_name plus an owner-approved module string. ORCA profiles declare software=orca and module; optional prerequisite_modules is a list of safe module identifiers loaded in order before the ORCA module. ORCA uses the %pal nprocs block in its input and the callable resolves which orca at batch runtime. LAMMPS profiles declare software=lammps, module, executable, mpi_launcher=srun or mpirun, and supported_packages copied from verified build capability evidence.",
+    "bscc_a_lammps_7aug2019_evidence": {
+      "module": "lammps/openmpi/7Aug19-g++-Leicc",
+      "executable": "lmp_mpi",
+      "version": "7 Aug 2019",
+      "supported_packages": ["MANYBODY", "MOLECULE", "KSPACE"],
+      "unsupported_packages": ["REAXFF", "EXTRA-PAIR", "ML-IAP", "ML-MACE"],
+      "note": "Observed BSCC-A build capability. These values are evidence/documentation, not a complete runnable Slurm resource profile."
+    },
     "lammps_sidecars": "Every file referenced by read_data, read_restart, include, or a supported pair_coeff potential filename must be supplied in package.dependencies with its SHA-256. Paths are relative to the primary in.lammps directory; absolute paths, traversal and shell-expanded paths are blocked."
   }
 }

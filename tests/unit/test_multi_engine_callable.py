@@ -80,6 +80,9 @@ class MultiEngineCallableTests(unittest.TestCase):
         expected = ["cp2k", "orca", "lammps"]
         self.assertEqual(schema["properties"]["engine_name"]["enum"], expected)
         self.assertEqual(schema["$defs"]["package"]["properties"]["engine_name"]["enum"], expected)
+        required_packages = schema["$defs"]["package"]["properties"]["required_packages"]
+        self.assertTrue(required_packages["uniqueItems"])
+        self.assertEqual(required_packages["items"]["pattern"], "^[A-Z][A-Z0-9-]*$")
 
     def test_legacy_backend_authorization_remains_cp2k_only(self):
         cp2k_request = {
@@ -119,7 +122,10 @@ class MultiEngineCallableTests(unittest.TestCase):
                     api.verify_authorization(request, package)
                 self.assertEqual(caught.exception.code, "ENGINE_VALIDATION_EVIDENCE_REQUIRED")
 
-    def _lammps_validation_request(self, root: Path, *, sidecar_digest: str | None = None):
+    def _lammps_validation_request(
+        self, root: Path, *, sidecar_digest: str | None = None,
+        required_packages: list[str] | None = None,
+    ):
         deck = root / "in.lammps"
         data = root / "system.data"
         potential = root / "Cu.eam"
@@ -154,6 +160,7 @@ class MultiEngineCallableTests(unittest.TestCase):
                 },
             ],
             "requested_outputs": [],
+            "required_packages": list(required_packages or ["MANYBODY"]),
         }
         internal_package = {
             "package_id": "pkg-lammps-test",
@@ -169,9 +176,11 @@ class MultiEngineCallableTests(unittest.TestCase):
                 "time": "00:10:00",
                 "software": "lammps",
                 "module": "lammps-module-from-local-test-config",
-                "executable": "lmp",
+                "executable": "lmp_mpi",
                 "mpi_launcher": "srun",
+                "supported_packages": ["MANYBODY", "MOLECULE", "KSPACE"],
             },
+            "required_packages": list(required_packages or ["MANYBODY"]),
             "files": [
                 {
                     "local_path": str(deck), "remote_path": "files/in.lammps",
@@ -415,6 +424,80 @@ class MultiEngineCallableTests(unittest.TestCase):
                 self.assertIn(command, script)
                 self.assertIn("module load lammps-module-from-local-test-config", script)
                 self.assertIn("#SBATCH --job-name=wcl", script)
+
+
+    def test_orca_prerequisite_modules_render_before_orca_module(self):
+        package = self._render_package(
+            "orca", "orca.sp", "sample.inp",
+            self._slurm_resources(
+                "orca",
+                module="orca/5.0.1",
+                prerequisite_modules=["mpi/openmpi/4.1.1"],
+            ),
+        )
+        script = api.render_batch_script(package)
+        prerequisite_line = "module load mpi/openmpi/4.1.1"
+        orca_line = "module load orca/5.0.1"
+        self.assertIn(prerequisite_line, script)
+        self.assertIn(orca_line, script)
+        self.assertLess(script.index(prerequisite_line), script.index(orca_line))
+
+    def test_orca_prerequisite_modules_reject_shell_injection(self):
+        for unsafe in (
+            "mpi/openmpi/4.1.1; touch /tmp/blocked",
+            "mpi/openmpi/4.1.1\nmodule unload orca",
+            "$(touch /tmp/blocked)",
+            "mpi/openmpi/4.1.1 && echo injected",
+        ):
+            with self.subTest(unsafe=unsafe):
+                package = self._render_package(
+                    "orca", "orca.sp", "sample.inp",
+                    self._slurm_resources("orca", prerequisite_modules=[unsafe]),
+                )
+                with self.assertRaises(api.InterfaceError) as caught:
+                    api.render_batch_script(package)
+                self.assertEqual(caught.exception.code, "ORCA_PREREQUISITE_MODULES_INVALID")
+                self.assertEqual(caught.exception.exit_code, api.EXIT_BLOCKED)
+
+    def test_lammps_2019_profile_fails_closed_for_uncompiled_packages(self):
+        for unsupported in ("REAXFF", "ML-MACE"):
+            with self.subTest(required_package=unsupported), tempfile.TemporaryDirectory() as temp:
+                request = self._lammps_validation_request(
+                    Path(temp), required_packages=[unsupported]
+                )
+                request["claimed_package_sha256"] = api.contract_package_digest(request["shared_package"])
+                with self.assertRaises(api.InterfaceError) as caught:
+                    api.validate_package(request)
+                self.assertEqual(caught.exception.code, "LAMMPS_REQUIRED_PACKAGES_UNSUPPORTED")
+                self.assertEqual(caught.exception.exit_code, api.EXIT_BLOCKED)
+                self.assertIn(unsupported, caught.exception.details["unsupported_packages"])
+
+    def test_lammps_2019_profile_allows_manybody_molecule_and_kspace(self):
+        with tempfile.TemporaryDirectory() as temp:
+            request = self._lammps_validation_request(
+                Path(temp), required_packages=["MANYBODY", "MOLECULE", "KSPACE"]
+            )
+            request["claimed_package_sha256"] = api.contract_package_digest(request["shared_package"])
+            package = api.validate_package(request)
+        self.assertEqual(package["required_packages"], ["MANYBODY", "MOLECULE", "KSPACE"])
+
+    def test_lammps_package_gate_blocks_missing_request_or_profile_declaration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            missing_request = self._lammps_validation_request(Path(temp))
+            missing_request["package"].pop("required_packages")
+            with self.assertRaises(api.InterfaceError) as caught_request:
+                api.validate_package(missing_request)
+        self.assertEqual(caught_request.exception.code, "LAMMPS_REQUIRED_PACKAGES_UNDECLARED")
+        self.assertEqual(caught_request.exception.exit_code, api.EXIT_BLOCKED)
+
+        with tempfile.TemporaryDirectory() as temp:
+            missing_profile = self._lammps_validation_request(Path(temp))
+            missing_profile["package"]["resource_profile"].pop("supported_packages")
+            with self.assertRaises(api.InterfaceError) as caught_profile:
+                api.validate_package(missing_profile)
+        self.assertEqual(caught_profile.exception.code, "LAMMPS_PROFILE_PACKAGES_UNDECLARED")
+        self.assertEqual(caught_profile.exception.exit_code, api.EXIT_BLOCKED)
+
 
 
 if __name__ == "__main__":

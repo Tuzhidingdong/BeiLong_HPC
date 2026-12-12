@@ -553,6 +553,469 @@ def validate_lammps_sidecars(primary: dict[str, Any], manifest: list[dict[str, A
                         pending_scripts.append(descriptor)
 
 
+def normalize_shared_request(shared: dict[str, Any]) -> dict[str, Any]:
+    """Translate the Pipeline callable request into BeiLong-local fields.
+
+    Pipeline supplies immutable package identity and local selected-file paths.
+    BeiLong alone resolves resource settings, remote paths, and the Slurm script.
+    """
+    operation = shared.get("operation")
+    invocation_id = shared.get("invocation_id")
+    idempotency_key = shared.get("idempotency_key")
+    pipeline_ref = shared.get("pipeline_reference") or {}
+    if not isinstance(pipeline_ref, dict):
+        raise InterfaceError("PIPELINE_REFERENCE_REQUIRED", "pipeline_reference must be an object", EXIT_INVALID)
+    invocation = {
+        "invocation_id": invocation_id,
+        "idempotency_ref": idempotency_key,
+        "project_run_ref": pipeline_ref.get("project_run_id") or "not-provided",
+        "pipeline_run_ref": pipeline_ref.get("workflow_run_id") or pipeline_ref.get("project_run_id") or "not-provided",
+        "pipeline_task_ref": pipeline_ref.get("task_id") or "not-provided",
+        "stage_ref": pipeline_ref.get("stage_id") or "not-provided",
+    }
+    project_root = installed_project_root()
+    internal: dict[str, Any] = {
+        "operation": operation,
+        "invocation": invocation,
+        "project_root": str(project_root),
+        "connection": {"alias": DEFAULT_ALIAS},
+        "backend_job_reference": shared.get("backend_job_reference"),
+        "prepared_reference": shared.get("prepared_reference"),
+    }
+    package = shared.get("package")
+    engine_name = None
+    if isinstance(package, dict):
+        engine_name = resolve_engine_name(
+            shared.get("engine_name"), package.get("engine_name"), package.get("calculation_operation")
+        )
+        internal["engine_name"] = engine_name
+    if operation == "capabilities" or (operation == "preflight" and not isinstance(package, dict)):
+        return internal
+    if operation in {"prepare", "submit", "validate_input", "status", "reconcile", "collect", "preflight"} and isinstance(package, dict):
+        pass
+    elif operation in {"prepare", "submit", "validate_input"}:
+        raise InterfaceError("PACKAGE_REQUIRED", "This operation requires the immutable package object", EXIT_INVALID)
+
+    if isinstance(package, dict):
+        profile_id = package.get("resource_profile")
+        if not isinstance(profile_id, str) or not profile_id.strip():
+            raise InterfaceError("RESOURCE_PROFILE_ID_REQUIRED", "package.resource_profile must be a backend-owned profile identifier", EXIT_INVALID)
+        local_config = load_callable_config(project_root)
+        profiles = local_config["resource_profiles"]
+        if profile_id not in profiles:
+            raise InterfaceError("RESOURCE_PROFILE_NOT_CONFIGURED", f"Resource profile {profile_id!r} is not configured locally for BeiLong", EXIT_BLOCKED)
+        profile = profiles[profile_id]
+        if not isinstance(profile, dict):
+            raise InterfaceError("BACKEND_CONFIG_INVALID", f"Resource profile {profile_id!r} must be an object", EXIT_BLOCKED)
+        package_has_overrides = "resource_overrides" in package
+        request_has_overrides = "resource_overrides" in shared
+        package_overrides = package.get("resource_overrides")
+        request_overrides = shared.get("resource_overrides")
+        if package_has_overrides and request_has_overrides and package_overrides != request_overrides:
+            raise InterfaceError(
+                "RESOURCE_OVERRIDES_CONFLICT",
+                "Request-level resource_overrides must exactly match package.resource_overrides when both are supplied",
+                EXIT_INVALID,
+            )
+        if operation == "validate_input" and (package_has_overrides or request_has_overrides):
+            raise InterfaceError(
+                "RESOURCE_OVERRIDES_NOT_APPLICABLE",
+                "resource_overrides apply only to prepare/submit calculation packages, not validate_input",
+                EXIT_INVALID,
+            )
+        if request_has_overrides or package_has_overrides:
+            resource_overrides = request_overrides if request_has_overrides else package_overrides
+            if resource_overrides is None:
+                raise InterfaceError(
+                    "RESOURCE_OVERRIDES_INVALID",
+                    "resource_overrides must be an object when supplied",
+                    EXIT_INVALID,
+                )
+            profile = apply_resource_overrides(profile, resource_overrides)
+
+        files = []
+        input_groups = [("input", package.get("inputs", [])), ("dependency", package.get("dependencies", []))]
+        resolved_groups = []
+        all_paths = []
+        for group_name, rows in input_groups:
+            if not isinstance(rows, list):
+                raise InterfaceError("PACKAGE_FILE_LIST_INVALID", f"package.{group_name}s must be an array", EXIT_INVALID)
+            resolved_rows = []
+            for index, item in enumerate(rows):
+                if not isinstance(item, dict):
+                    raise InterfaceError("PACKAGE_FILE_ENTRY_INVALID", f"package.{group_name}s[{index}] must be an object", EXIT_INVALID)
+                local_path = item.get("local_path")
+                if not isinstance(local_path, str) or not local_path:
+                    raise InterfaceError("LOCAL_INPUT_PATH_REQUIRED", f"package.{group_name}s[{index}] has no local_path", EXIT_INVALID)
+                try:
+                    resolved = Path(local_path).expanduser().resolve(strict=True)
+                except OSError as exc:
+                    raise InterfaceError("LOCAL_INPUT_MISSING", f"Local input for {group_name} entry {index} is unavailable", EXIT_INVALID) from exc
+                if Path(local_path).expanduser().is_symlink() or not resolved.is_file():
+                    raise InterfaceError("LOCAL_INPUT_NOT_FILE", f"Local input for {group_name} entry {index} must be a regular non-symlink file", EXIT_BLOCKED)
+                resolved_rows.append((index, item, resolved))
+                all_paths.append(resolved)
+            resolved_groups.append((group_name, resolved_rows))
+        if not all_paths:
+            raise InterfaceError("INPUT_FILES_REQUIRED", "package.inputs must include the primary input file", EXIT_INVALID)
+        try:
+            common_root = Path(os.path.commonpath([str(item) for item in all_paths]))
+        except ValueError as exc:
+            raise InterfaceError("INPUT_PATHS_HAVE_NO_COMMON_ROOT", "Selected input files must share a local package root", EXIT_INVALID) from exc
+        if common_root.is_file():
+            common_root = common_root.parent
+        seen_remote = set()
+        for group_name, resolved_rows in resolved_groups:
+            for index, item, resolved in resolved_rows:
+                digest = item.get("sha256")
+                if not isinstance(digest, str) or not SHA_RE.fullmatch(digest.lower()):
+                    raise InterfaceError("INVALID_FILE_DIGEST", f"package.{group_name}s[{index}].sha256 must be a lowercase SHA-256", EXIT_INVALID)
+                role = item.get("role") or ("primary_input" if group_name == "input" and index == 0 else "dependency")
+                artifact_id = item.get("artifact_id") or item.get("reference") or ("sha256:" + digest)
+                format_id = item.get("format_id") or "unknown"
+                relative = resolved.relative_to(common_root).as_posix()
+                remote_path = validate_relpath("files/" + relative, f"package.{group_name}s[{index}].remote_path")
+                if remote_path in seen_remote:
+                    raise InterfaceError("DUPLICATE_REMOTE_PATH", f"Duplicate generated remote input path: {remote_path}", EXIT_INVALID)
+                seen_remote.add(remote_path)
+                files.append({
+                    "artifact_id": str(artifact_id), "format_id": str(format_id), "role": str(role),
+                    "local_path": str(resolved), "remote_path": remote_path, "sha256": digest.lower(),
+                    "size_bytes": item.get("size_bytes"), "package_group": group_name,
+                    "package_relative_path": relative,
+                })
+
+        requested = package.get("requested_outputs", [])
+        if not isinstance(requested, list) or any(not isinstance(x, str) or not x.strip() for x in requested):
+            raise InterfaceError("INVALID_REQUESTED_OUTPUTS", "package.requested_outputs must be an array of output identifiers", EXIT_INVALID)
+        required_output_ids = REQUIRED_OUTPUTS_BY_OPERATION.get(
+            str(package.get("calculation_operation")), ()
+        )
+        missing_required_outputs = [item for item in required_output_ids if item not in requested]
+        if missing_required_outputs:
+            raise InterfaceError(
+                "REQUIRED_OUTPUT_NOT_REQUESTED",
+                "Calculation operation requires declared output(s): " + ", ".join(missing_required_outputs),
+                EXIT_BLOCKED,
+            )
+        shared_output_profiles = local_config.get("output_profiles", {})
+        profile_output_profiles = profile.get("outputs")
+        if profile_output_profiles is None:
+            profile_output_profiles = {}
+        if not isinstance(profile_output_profiles, dict):
+            raise InterfaceError("BACKEND_CONFIG_INVALID", "Resource profile outputs must be an object", EXIT_BLOCKED)
+        output_profiles = {**shared_output_profiles, **profile_output_profiles}
+        selected = []
+        for output_id in requested:
+            spec = output_profiles.get(output_id)
+            if not isinstance(spec, dict) and output_id in STANDARD_LOG_OUTPUTS:
+                format_id, role, path, _suffix = STANDARD_LOG_OUTPUTS[output_id]
+                spec = {"format_id": format_id, "role": role, "path": path}
+            if not isinstance(spec, dict):
+                raise InterfaceError("OUTPUT_PROFILE_NOT_CONFIGURED", f"Requested output {output_id!r} is not defined in the local BeiLong resource profile", EXIT_BLOCKED)
+            selected.append({
+                "artifact_id": output_id,
+                "format_id": str(spec.get("format_id") or output_id),
+                "role": str(spec.get("role") or "result"),
+                "remote_path": validate_relpath(spec.get("path"), f"outputs.{output_id}.path"),
+            })
+
+        internal["package"] = {
+            "package_id": package.get("package_id") or "pkg-" + str(shared.get("package_sha256") or "")[:24],
+            "engine_name": engine_name,
+            "required_packages": package.get("required_packages"),
+            "claimed_package_sha256": shared.get("package_sha256"),
+            "parent_package_sha256": package.get("parent_package_sha256"),
+            "project_root": str(project_root),
+            "files": files,
+            "calculation_operation": package.get("calculation_operation"),
+            "resource_profile": profile,
+            "resource_profile_id": profile_id,
+            "software": profile.get("software"),
+            "module": profile.get("module"),
+            "executable": profile.get("executable"),
+            "workload_class": profile.get("workload_class", ""),
+            "purpose": profile.get("purpose", "production"),
+            "application_check": profile.get("application_check"),
+            "selected_outputs": selected,
+        }
+        internal["package"]["backend_profile_sha256"] = sha256_bytes(canonical_json(profile))
+        internal["shared_package"] = package
+        internal["claimed_package_sha256"] = shared.get("package_sha256")
+
+    auth = shared.get("authorization")
+    if auth is not None and not isinstance(auth, dict):
+        raise InterfaceError("INVALID_AUTHORIZATION", "authorization must be an object", EXIT_INVALID)
+    source_present, source_value = resolve_authorization_source(
+        shared, auth if isinstance(auth, dict) else None
+    )
+    if auth is not None:
+        execution_authorization = {
+            "authorization_ref": auth.get("authorization_ref"),
+            "authorization_digest": auth.get("authorization_digest"),
+            "package_sha256": auth.get("package_sha256"),
+            "calculation_operation": auth.get("calculation_operation"),
+            "receipt": auth.get("receipt"),
+        }
+        if source_present:
+            execution_authorization["authorization_source"] = source_value
+        internal["execution_authorization"] = execution_authorization
+    elif source_present:
+        # Preserve an optional top-level alias for downstream fail-closed checks.
+        internal["execution_authorization"] = {"authorization_source": source_value}
+    internal["package_sha256"] = shared.get("package_sha256")
+    return internal
+
+def validate_invocation(request: dict[str, Any]) -> dict[str, str]:
+    invocation = request.get("invocation")
+    if not isinstance(invocation, dict):
+        raise InterfaceError("INVOCATION_REQUIRED", "invocation reference is required", EXIT_INVALID)
+    values = {}
+    required = ("invocation_id", "idempotency_ref", "pipeline_task_ref")
+    for name in required:
+        value = invocation.get(name)
+        if not isinstance(value, str) or not value.strip() or not SAFE_ID_RE.fullmatch(value.strip()):
+            raise InterfaceError("INVALID_INVOCATION_REFERENCE", f"Pipeline invocation reference {name} must be a non-empty stable identifier", EXIT_INVALID)
+        values[name] = value.strip()
+    for name in ("project_run_ref", "pipeline_run_ref", "stage_ref"):
+        value = invocation.get(name) or "not-provided"
+        if not isinstance(value, str) or not SAFE_ID_RE.fullmatch(value):
+            raise InterfaceError("INVALID_INVOCATION_REFERENCE", f"Pipeline invocation reference {name} is invalid", EXIT_INVALID)
+        values[name] = value
+    return values
+
+def _positive_resource_integer(raw: Any, name: str, *, error_code: str = "INVALID_RESOURCE_PROFILE") -> int:
+    if isinstance(raw, bool):
+        value = 0
+    elif isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, str) and re.fullmatch(r"[1-9][0-9]*", raw.strip()):
+        value = int(raw.strip())
+    else:
+        value = 0
+    if value < 1:
+        raise InterfaceError(error_code, f"{name} must be a positive integer", EXIT_INVALID)
+    return value
+
+
+def _validate_cpu_allocation(resources: dict[str, Any]) -> int:
+    nodes = _positive_resource_integer(resources.get("nodes"), "nodes")
+    ntasks = _positive_resource_integer(resources.get("ntasks"), "ntasks")
+    cpus_per_task = _positive_resource_integer(resources.get("cpus_per_task"), "cpus_per_task")
+    allocated = ntasks * cpus_per_task
+    max_cores = resources.get("max_cores_per_node")
+    if max_cores is not None:
+        max_cores = _positive_resource_integer(max_cores, "max_cores_per_node")
+        capacity = nodes * max_cores
+        if allocated > capacity:
+            raise InterfaceError(
+                "RESOURCE_ALLOCATION_OVERSUBSCRIBED",
+                f"Requested Slurm CPU allocation is {allocated} cores "
+                f"({ntasks} ntasks × {cpus_per_task} cpus_per_task), "
+                f"exceeding the local profile capacity of {capacity} cores "
+                f"({nodes} nodes × {max_cores} cores_per_node)",
+                EXIT_BLOCKED,
+                {"allocated_cores": allocated, "profile_capacity_cores": capacity},
+            )
+    return allocated
+
+
+def _memory_bytes(raw: Any, field_name: str, *, error_code: str) -> int:
+    if not isinstance(raw, str) or any(c in raw for c in "\r\n\x00"):
+        raise InterfaceError(error_code, f"{field_name} must be a Slurm memory value such as 16G", EXIT_INVALID)
+    match = re.fullmatch(r"([1-9][0-9]*)([KMGTP]?)", raw.strip(), re.IGNORECASE)
+    if not match:
+        raise InterfaceError(error_code, f"{field_name} must be a positive integer with an optional K/M/G/T/P unit", EXIT_INVALID)
+    amount = int(match.group(1))
+    unit = (match.group(2) or "M").upper()
+    powers = {"K": 1, "M": 2, "G": 3, "T": 4, "P": 5}
+    return amount * (1024 ** powers[unit])
+
+
+def apply_resource_overrides(profile: dict[str, Any], overrides: Any) -> dict[str, Any]:
+    """Apply only Pipeline's resource-reduction hints beneath a local profile ceiling."""
+    if overrides is None:
+        return dict(profile)
+    if not isinstance(overrides, dict):
+        raise InterfaceError("RESOURCE_OVERRIDES_INVALID", "resource_overrides must be an object", EXIT_INVALID)
+    allowed = {"ntasks", "cpus_per_task", "memory"}
+    unknown = sorted(set(overrides) - allowed)
+    if unknown:
+        raise InterfaceError(
+            "RESOURCE_OVERRIDE_NOT_ALLOWED",
+            "Only ntasks, cpus_per_task and memory may be overridden; "
+            f"unsupported fields: {', '.join(str(x) for x in unknown)}",
+            EXIT_BLOCKED,
+        )
+    ceiling = validate_resources(profile)
+    effective = dict(ceiling)
+    for field in ("ntasks", "cpus_per_task"):
+        if field not in overrides:
+            continue
+        requested = _positive_resource_integer(
+            overrides[field], field, error_code="RESOURCE_OVERRIDES_INVALID"
+        )
+        if requested > ceiling[field]:
+            raise InterfaceError(
+                "RESOURCE_OVERRIDE_EXCEEDS_PROFILE",
+                f"resource_overrides.{field}={requested} exceeds the local profile limit {ceiling[field]}",
+                EXIT_BLOCKED,
+                {"field": field, "requested": requested, "profile_limit": ceiling[field]},
+            )
+        effective[field] = requested
+    if "memory" in overrides:
+        requested_memory = overrides["memory"]
+        requested_bytes = _memory_bytes(
+            requested_memory, "resource_overrides.memory", error_code="RESOURCE_OVERRIDES_INVALID"
+        )
+        profile_bytes = _memory_bytes(
+            ceiling["memory"], "local profile memory", error_code="INVALID_RESOURCE_PROFILE"
+        )
+        if requested_bytes > profile_bytes:
+            raise InterfaceError(
+                "RESOURCE_OVERRIDE_EXCEEDS_PROFILE",
+                f"resource_overrides.memory={requested_memory} exceeds the local profile limit {ceiling['memory']}",
+                EXIT_BLOCKED,
+                {"field": "memory", "requested": requested_memory, "profile_limit": ceiling["memory"]},
+            )
+        effective["memory"] = requested_memory.strip()
+    return validate_resources(effective)
+
+
+def validate_resources(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise InterfaceError("RESOURCE_PROFILE_REQUIRED", "package.resource_profile is required", EXIT_INVALID)
+    required = ("partition", "nodes", "ntasks", "cpus_per_task", "memory")
+    out = dict(raw)
+    missing = [x for x in required if x not in out or out[x] in (None, "")]
+    if missing:
+        raise InterfaceError("RESOURCE_PROFILE_INCOMPLETE", f"Missing resource fields: {', '.join(missing)}", EXIT_INVALID)
+    for key in ("nodes", "ntasks", "cpus_per_task"):
+        out[key] = _positive_resource_integer(out[key], key)
+    if out.get("max_cores_per_node") is not None:
+        out["max_cores_per_node"] = _positive_resource_integer(
+            out["max_cores_per_node"], "max_cores_per_node"
+        )
+    _validate_cpu_allocation(out)
+    for key in ("partition", "memory"):
+        if not isinstance(out[key], str) or not out[key].strip() or any(c in out[key] for c in "\r\n\x00"):
+            raise InterfaceError("INVALID_RESOURCE_PROFILE", f"{key} must be a non-empty single-line string", EXIT_INVALID)
+        out[key] = out[key].strip()
+    raw_time = out.get("time")
+    if raw_time is None or (isinstance(raw_time, str) and raw_time.strip().upper() in {"", "UNLIMITED"}):
+        out["time"] = None
+    elif not isinstance(raw_time, str) or any(c in raw_time for c in "\r\n\x00"):
+        raise InterfaceError("INVALID_RESOURCE_PROFILE", "time must be a single-line finite Slurm duration or UNLIMITED", EXIT_INVALID)
+    else:
+        out["time"] = raw_time.strip()
+        duration = parse_slurm_duration(out["time"])
+        if duration is None or duration <= 0:
+            raise InterfaceError("INVALID_RESOURCE_PROFILE", "time must be a positive finite Slurm duration or UNLIMITED", EXIT_INVALID)
+    for key in ("account", "qos", "gres"):
+        if out.get(key) is not None:
+            if not isinstance(out[key], str) or any(c in out[key] for c in "\r\n\x00"):
+                raise InterfaceError("INVALID_RESOURCE_PROFILE", f"{key} must be a single-line string", EXIT_INVALID)
+            out[key] = out[key].strip()
+    return out
+
+
+
+def contract_package_digest(package: dict[str, Any]) -> str:
+    """Match Pipeline's canonical immutable package identity exactly."""
+    inputs = package.get("inputs")
+    dependencies = package.get("dependencies", [])
+    requested = package.get("requested_outputs", [])
+    if not isinstance(inputs, list) or not inputs or not isinstance(dependencies, list) or not isinstance(requested, list):
+        raise InterfaceError("PACKAGE_MANIFEST_INVALID", "package.inputs must be non-empty; dependencies and requested_outputs must be arrays", EXIT_INVALID)
+    def project(rows: list[Any], keys: tuple[str, ...], label: str) -> list[dict[str, Any]]:
+        result = []
+        for item in rows:
+            if not isinstance(item, dict):
+                raise InterfaceError("PACKAGE_MANIFEST_INVALID", f"{label} entries must be objects", EXIT_INVALID)
+            result.append({key: item.get(key) for key in keys})
+        return result
+    identity = {
+        "calculation_operation": str(package.get("calculation_operation") or ""),
+        "resource_profile": str(package.get("resource_profile") or ""),
+        "requested_outputs": sorted(str(x) for x in requested),
+        "inputs": project(inputs, ("artifact_id", "sha256", "format_id", "role"), "inputs"),
+        "dependencies": project(dependencies, ("reference", "sha256", "format_id", "role", "name"), "dependencies"),
+    }
+    return sha256_bytes(canonical_json(identity))
+
+
+
+MODULE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9][A-Za-z0-9_.+-]*)*$")
+LAMMPS_PACKAGE_RE = re.compile(r"^[A-Z][A-Z0-9-]*$")
+
+
+def validate_prerequisite_modules(raw: Any) -> list[str]:
+    """Validate locally configured ORCA prerequisite module identifiers."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > 16:
+        raise InterfaceError(
+            "ORCA_PREREQUISITE_MODULES_INVALID",
+            "ORCA prerequisite_modules must be a list containing at most 16 safe module identifiers",
+            EXIT_BLOCKED,
+        )
+    if any(not isinstance(item, str) or not MODULE_NAME_RE.fullmatch(item) for item in raw):
+        raise InterfaceError(
+            "ORCA_PREREQUISITE_MODULES_INVALID",
+            "ORCA prerequisite_modules contains an unsafe module identifier",
+            EXIT_BLOCKED,
+        )
+    if len(set(raw)) != len(raw):
+        raise InterfaceError(
+            "ORCA_PREREQUISITE_MODULES_INVALID",
+            "ORCA prerequisite_modules must not contain duplicates",
+            EXIT_BLOCKED,
+        )
+    return list(raw)
+
+
+def validate_lammps_package_capabilities(required_raw: Any, supported_raw: Any) -> list[str]:
+    """Fail closed unless request package requirements are declared and built into the selected profile."""
+    if not isinstance(supported_raw, list) or not supported_raw:
+        raise InterfaceError(
+            "LAMMPS_PROFILE_PACKAGES_UNDECLARED",
+            "The selected LAMMPS resource profile must explicitly declare supported_packages",
+            EXIT_BLOCKED,
+        )
+    if not isinstance(required_raw, list) or not required_raw:
+        raise InterfaceError(
+            "LAMMPS_REQUIRED_PACKAGES_UNDECLARED",
+            "A LAMMPS request must explicitly declare a non-empty required_packages list",
+            EXIT_BLOCKED,
+        )
+    for label, values in (("supported_packages", supported_raw), ("required_packages", required_raw)):
+        if any(not isinstance(value, str) or not LAMMPS_PACKAGE_RE.fullmatch(value) for value in values):
+            raise InterfaceError(
+                "LAMMPS_PACKAGE_LIST_INVALID",
+                f"LAMMPS {label} must contain uppercase package identifiers",
+                EXIT_BLOCKED,
+            )
+        if len(set(values)) != len(values):
+            raise InterfaceError(
+                "LAMMPS_PACKAGE_LIST_INVALID",
+                f"LAMMPS {label} must not contain duplicates",
+                EXIT_BLOCKED,
+            )
+    unsupported = sorted(set(required_raw) - set(supported_raw))
+    if unsupported:
+        raise InterfaceError(
+            "LAMMPS_REQUIRED_PACKAGES_UNSUPPORTED",
+            "The selected LAMMPS build does not include required package(s): " + ", ".join(unsupported),
+            EXIT_BLOCKED,
+            {
+                "required_packages": list(required_raw),
+                "supported_packages": list(supported_raw),
+                "unsupported_packages": unsupported,
+            },
+        )
+    return list(required_raw)
+
+
 def validate_package(request: dict[str, Any]) -> dict[str, Any]:
     package = request.get("package")
     if not isinstance(package, dict):
@@ -686,6 +1149,20 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
             raise InterfaceError("SOFTWARE_PROFILE_MISMATCH", f"Resource profile software must match engine_name={engine_name}", EXIT_BLOCKED)
         if engine_name == "lammps" and resources["mpi_launcher"] not in {"srun", "mpirun"}:
             raise InterfaceError("LAMMPS_MPI_LAUNCHER_INVALID", "LAMMPS mpi_launcher must be explicitly configured as srun or mpirun", EXIT_BLOCKED)
+        if engine_name == "orca":
+            resources["prerequisite_modules"] = validate_prerequisite_modules(
+                resources.get("prerequisite_modules")
+            )
+        elif resources.get("prerequisite_modules") not in (None, []):
+            raise InterfaceError(
+                "PREREQUISITE_MODULES_ENGINE_UNSUPPORTED",
+                "prerequisite_modules is currently supported only for ORCA profiles",
+                EXIT_BLOCKED,
+            )
+        if engine_name == "lammps":
+            package["required_packages"] = validate_lammps_package_capabilities(
+                package.get("required_packages"), resources.get("supported_packages")
+            )
         if engine_name == "lammps" and PurePosixPath(primary["remote_path"]).name != "in.lammps":
             raise InterfaceError("LAMMPS_INPUT_NAME_REQUIRED", "LAMMPS primary input must be named in.lammps so the generated launcher uses the contracted -in in.lammps argument", EXIT_BLOCKED)
     if not isinstance(package.get("calculation_operation"), str) or not package["calculation_operation"].strip():
@@ -735,6 +1212,7 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
     normalized = {
         "package_id": package_id.strip(),
         "engine_name": engine_name,
+        "required_packages": package.get("required_packages"),
         "claimed_package_sha256": claimed.lower(),
         "package_sha256": computed,
         # The authorization receipt is bound to the user-confirmed source
@@ -768,6 +1246,7 @@ def validate_package(request: dict[str, Any]) -> dict[str, Any]:
         "files": [{k: x[k] for k in ("artifact_id", "format_id", "role", "remote_path", "sha256", "size_bytes")} for x in manifest],
         "application_check": app_check,
         "selected_outputs": selected_norm,
+        "required_packages": normalized.get("required_packages"),
     }
     normalized["backend_manifest_sha256"] = sha256_bytes(canonical_json(backend_manifest))
     return normalized
@@ -969,6 +1448,10 @@ def render_engine_slurm_template(package: dict[str, Any], engine_name: str) -> s
         "@@STDOUT_PATH@@": shlex.quote(stdout_path),
     }
     if engine_name == "orca":
+        prerequisite_modules = validate_prerequisite_modules(resources.get("prerequisite_modules"))
+        replacements["@@PREREQUISITE_MODULE_LOADS@@"] = "\n".join(
+            "module load " + shlex.quote(module_name) for module_name in prerequisite_modules
+        )
         replacements["@@INPUT_NAME@@"] = shlex.quote(primary.name)
     elif engine_name == "lammps":
         if primary.name != "in.lammps":

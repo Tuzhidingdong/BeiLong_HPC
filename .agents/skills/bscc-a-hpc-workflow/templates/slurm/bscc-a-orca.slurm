@@ -10,6 +10,7 @@ cd -- "$WORKDIR"
 @@OUTPUT_SETUP@@
 @@DECK_SETUP@@
 source /public1/soft/modules/module.sh
+@@PREREQUISITE_MODULE_LOADS@@
 module load @@MODULE_NAME@@
 @@THREAD_EXPORTS@@
 ORCA_EXE="$(which orca)"
