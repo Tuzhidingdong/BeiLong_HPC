@@ -175,9 +175,10 @@ class MultiEngineCallableTests(unittest.TestCase):
                 "memory": "4G",
                 "time": "00:10:00",
                 "software": "lammps",
-                "module": "lammps-module-from-local-test-config",
+                "module": "lammps/openmpi/7Aug19-g++-Leicc",
                 "executable": "lmp_mpi",
                 "mpi_launcher": "srun",
+                "runtime_version": "7 Aug 2019",
                 "supported_packages": ["MANYBODY", "MOLECULE", "KSPACE"],
             },
             "required_packages": list(required_packages or ["MANYBODY"]),
@@ -525,6 +526,9 @@ class MultiEngineCallableTests(unittest.TestCase):
             request["claimed_package_sha256"] = api.contract_package_digest(request["shared_package"])
             package = api.validate_package(request)
         self.assertEqual(package["required_packages"], ["MANYBODY", "MOLECULE", "KSPACE"])
+        self.assertEqual(package["resource_profile"]["module"], "lammps/openmpi/7Aug19-g++-Leicc")
+        self.assertEqual(package["resource_profile"]["runtime_version"], "7 Aug 2019")
+        self.assertEqual(package["resource_profile"]["executable"], "lmp_mpi")
 
     def test_lammps_package_gate_blocks_missing_request_or_profile_declaration(self):
         with tempfile.TemporaryDirectory() as temp:
