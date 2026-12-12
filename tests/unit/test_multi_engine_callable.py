@@ -442,6 +442,26 @@ class MultiEngineCallableTests(unittest.TestCase):
             "selected_outputs": [],
         }
 
+    def test_install_batch_script_normalizes_crlf_and_writes_lf_bytes(self):
+        rendered = "#!/usr/bin/env bash\\r\\n#SBATCH --job-name=wcl\\r\\nprintf 'ready'\\n"
+        with tempfile.TemporaryDirectory() as temp:
+            package = {
+                "project_root": temp,
+                "_file_by_remote": {},
+                "files": [],
+            }
+            with mock.patch.object(api, "render_batch_script", return_value=rendered):
+                api.install_batch_script(package, "a" * 64)
+
+            generated_path = Path(package["files"][0]["local_path"])
+            generated_bytes = generated_path.read_bytes()
+
+        self.assertNotIn(b"\\r\\n", generated_bytes)
+        self.assertEqual(
+            generated_bytes,
+            rendered.replace("\\r\\n", "\\n").encode("utf-8"),
+        )
+
     def test_orca_slurm_template_resolves_absolute_executable_without_mpi_wrapper(self):
         package = self._render_package(
             "orca", "orca.sp", "sample.inp", self._slurm_resources("orca")
