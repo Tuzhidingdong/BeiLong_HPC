@@ -81,6 +81,44 @@ class MultiEngineCallableTests(unittest.TestCase):
         self.assertEqual(schema["properties"]["engine_name"]["enum"], expected)
         self.assertEqual(schema["$defs"]["package"]["properties"]["engine_name"]["enum"], expected)
 
+    def test_legacy_backend_authorization_remains_cp2k_only(self):
+        cp2k_request = {
+            "execution_authorization": {
+                "authorization_source": "backend_existing_user_authorization",
+                "authorization_ref": "legacy-cp2k-auth",
+                "package_sha256": "a" * 64,
+                "calculation_operation": "cp2k.energy",
+            },
+        }
+        cp2k_package = {
+            "engine_name": "cp2k",
+            "package_sha256": "a" * 64,
+            "calculation_operation": "cp2k.energy",
+        }
+        api.verify_authorization(cp2k_request, cp2k_package)
+
+        for engine, operation in (
+            ("orca", "orca.sp"),
+            ("lammps", "lammps.minimize"),
+        ):
+            with self.subTest(engine=engine):
+                request = {
+                    "execution_authorization": {
+                        "authorization_source": "backend_existing_user_authorization",
+                        "authorization_ref": f"legacy-{engine}-auth",
+                        "package_sha256": "b" * 64,
+                        "calculation_operation": operation,
+                    },
+                }
+                package = {
+                    "engine_name": engine,
+                    "package_sha256": "b" * 64,
+                    "calculation_operation": operation,
+                }
+                with self.assertRaises(api.InterfaceError) as caught:
+                    api.verify_authorization(request, package)
+                self.assertEqual(caught.exception.code, "ENGINE_VALIDATION_EVIDENCE_REQUIRED")
+
     def _lammps_validation_request(self, root: Path, *, sidecar_digest: str | None = None):
         deck = root / "in.lammps"
         data = root / "system.data"
