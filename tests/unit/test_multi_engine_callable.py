@@ -306,6 +306,26 @@ class MultiEngineCallableTests(unittest.TestCase):
                 )
         self.assertEqual(caught.exception.code, "LAMMPS_SIDECAR_NOT_DECLARED")
 
+    def test_lammps_common_dump_molecule_variable_and_plugin_inputs_are_declared(self):
+        cases = (
+            ("read_dump trajectory.dump 0 x y z", "trajectory.dump"),
+            ("rerun first.dump second.dump dump x y z", "first.dump"),
+            ("molecule water water.mol", "water.mol"),
+            ("variable values file values.txt", "values.txt"),
+            ("variable atom_values atomfile atom-values.txt", "atom-values.txt"),
+            ("plugin load pair_extra.so", "pair_extra.so"),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            deck = Path(temp) / "in.lammps"
+            primary = {"local_path": str(deck), "remote_path": "files/in.lammps"}
+            for command, expected_path in cases:
+                with self.subTest(command=command):
+                    deck.write_text(command + "\\n", encoding="utf-8")
+                    with self.assertRaises(api.InterfaceError) as caught:
+                        api.validate_lammps_sidecars(primary, [])
+                    self.assertEqual(caught.exception.code, "LAMMPS_SIDECAR_NOT_DECLARED")
+                    self.assertIn(expected_path, str(caught.exception))
+
     def test_lammps_pair_coeff_sidecar_is_detected_after_ampersand_continuation(self):
         with tempfile.TemporaryDirectory() as temp:
             deck = Path(temp) / "in.lammps"
