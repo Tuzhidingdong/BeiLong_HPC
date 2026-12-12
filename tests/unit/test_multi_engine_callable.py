@@ -265,14 +265,14 @@ class MultiEngineCallableTests(unittest.TestCase):
                 )
         self.assertEqual(caught.exception.code, "LAMMPS_SIDECAR_NOT_DECLARED")
 
-    def test_lammps_shell_cd_is_blocked_before_sidecar_path_resolution(self):
+    def test_lammps_shell_commands_are_blocked_before_sidecar_path_resolution(self):
         with tempfile.TemporaryDirectory() as temp:
             deck = Path(temp) / "in.lammps"
             deck.write_text("shell cd subdir\nread_data system.data\n", encoding="utf-8")
             primary = {"local_path": str(deck), "remote_path": "files/in.lammps"}
             with self.assertRaises(api.InterfaceError) as caught:
                 api.validate_lammps_sidecars(primary, [])
-        self.assertEqual(caught.exception.code, "LAMMPS_WORKDIR_CHANGE_UNSUPPORTED")
+        self.assertEqual(caught.exception.code, "LAMMPS_DYNAMIC_IO_UNSUPPORTED")
 
     def test_lammps_if_branch_jump_scripts_are_in_dependency_closure(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -305,6 +305,31 @@ class MultiEngineCallableTests(unittest.TestCase):
                     manifest,
                 )
         self.assertEqual(caught.exception.code, "LAMMPS_SIDECAR_NOT_DECLARED")
+
+    def test_lammps_shell_python_and_python_variables_are_blocked(self):
+        commands = (
+            "shell cat hidden.data",
+            'python source here "open(\'hidden.data\').read()"',
+            "variable dynamic_path python load_path",
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            deck = Path(temp) / "in.lammps"
+            primary = {"local_path": str(deck), "remote_path": "files/in.lammps"}
+            for command in commands:
+                with self.subTest(command=command):
+                    deck.write_text(command, encoding="utf-8")
+                    with self.assertRaises(api.InterfaceError) as caught:
+                        api.validate_lammps_sidecars(primary, [])
+                    self.assertEqual(caught.exception.code, "LAMMPS_DYNAMIC_IO_UNSUPPORTED")
+
+    def test_lammps_percent_file_pattern_is_rejected_as_non_literal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            deck = Path(temp) / "in.lammps"
+            deck.write_text("read_data data.%\\n", encoding="utf-8")
+            primary = {"local_path": str(deck), "remote_path": "files/in.lammps"}
+            with self.assertRaises(api.InterfaceError) as caught:
+                api.validate_lammps_sidecars(primary, [])
+        self.assertEqual(caught.exception.code, "LAMMPS_SIDECAR_PATH_INVALID")
 
     def test_lammps_common_dump_molecule_variable_and_plugin_inputs_are_declared(self):
         cases = (
