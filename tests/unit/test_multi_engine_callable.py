@@ -167,6 +167,17 @@ class MultiEngineCallableTests(unittest.TestCase):
             "package": internal_package,
         }
 
+    def test_valid_lammps_sidecars_pass_package_preflight(self):
+        with tempfile.TemporaryDirectory() as temp:
+            request = self._lammps_validation_request(Path(temp))
+            package = api.validate_package(request)
+        self.assertEqual(package["engine_name"], "lammps")
+        self.assertEqual(package["primary_input"], "files/in.lammps")
+        self.assertEqual(
+            {item["remote_path"] for item in package["files"] if item["package_group"] == "dependency"},
+            {"files/system.data", "files/Cu.eam"},
+        )
+
     def test_lammps_sidecar_files_are_sha256_checked_before_package_acceptance(self):
         with tempfile.TemporaryDirectory() as temp:
             request = self._lammps_validation_request(Path(temp), sidecar_digest="0" * 64)
@@ -183,6 +194,39 @@ class MultiEngineCallableTests(unittest.TestCase):
             with self.assertRaises(api.InterfaceError) as caught:
                 api.validate_lammps_sidecars(primary, [])
         self.assertEqual(caught.exception.code, "LAMMPS_SIDECAR_NOT_DECLARED")
+
+    def test_normalization_rejects_symlinked_main_input_before_resolving_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            real = root / "real.inp"
+            link = root / "link.inp"
+            real.write_text("! synthetic input\n", encoding="utf-8")
+            try:
+                link.symlink_to(real)
+            except (OSError, NotImplementedError):
+                self.skipTest("Symlink creation is not available on this runner")
+            shared = {
+                "operation": "preflight",
+                "package": {
+                    "engine_name": "orca",
+                    "calculation_operation": "orca.sp",
+                    "resource_profile": "orca-test-profile",
+                    "inputs": [{
+                        "local_path": str(link),
+                        "sha256": api.sha256_file(real),
+                        "role": "primary_input",
+                    }],
+                    "requested_outputs": [],
+                },
+                "pipeline_reference": {},
+            }
+            config = {"resource_profiles": {"orca-test-profile": {"software": "orca", "module": "owner-supplied"}}}
+            with mock.patch.object(api, "installed_project_root", return_value=root), mock.patch.object(
+                api, "load_callable_config", return_value=config
+            ):
+                with self.assertRaises(api.InterfaceError) as caught:
+                    api.normalize_shared_request(shared)
+        self.assertEqual(caught.exception.code, "LOCAL_INPUT_NOT_FILE")
 
     def test_lammps_sidecar_paths_reject_parent_traversal(self):
         with tempfile.TemporaryDirectory() as temp:
