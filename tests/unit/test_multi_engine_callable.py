@@ -282,7 +282,7 @@ class MultiEngineCallableTests(unittest.TestCase):
         self.assertIn('ORCA_EXE="$(which orca)"', script)
         self.assertIn('case "$ORCA_EXE" in /*)', script)
         self.assertIn('"$ORCA_EXE" sample.inp', script)
-        self.assertIsNone(re.search(r"(?m)^\\s*(?:mpirun|srun)\\b", script))
+        self.assertIsNone(re.search(r"(?m)^\s*(?:mpirun|srun)\b", script))
         self.assertIn("module load orca-module-from-local-test-config", script)
         self.assertIn("#SBATCH --job-name=wcl", script)
 
