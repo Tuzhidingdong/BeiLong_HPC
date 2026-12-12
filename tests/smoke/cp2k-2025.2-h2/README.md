@@ -19,7 +19,7 @@ The included batch script requests:
 | Setting | Value |
 |---|---|
 | Partition | `amd_test` |
-| Account | `newbscc-a` |
+| Account | Resolve live from the current scheduler association; not stored in this repository |
 | QoS | `normal` |
 | Nodes | 1 |
 | Tasks | 1 |
