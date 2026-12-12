@@ -1603,6 +1603,8 @@ def render_batch_script(package: dict[str, Any]) -> str:
 def install_batch_script(package: dict[str, Any], key_hash: str) -> None:
     """Persist one deterministic generated script in the ignored private Skill area."""
     script = render_batch_script(package)
+    # Normalize template-provided Windows line endings before hashing or writing.
+    script = script.replace("\r\n", "\n")
     content = script.encode("utf-8")
     hpc_root = Path(package["project_root"]) / ".agents" / "skills" / "bscc-a-hpc-workflow" / ".hpc"
     if hpc_root.is_symlink() or (hpc_root.exists() and not hpc_root.is_dir()):
@@ -1626,8 +1628,8 @@ def install_batch_script(package: dict[str, Any], key_hash: str) -> None:
             if target.is_symlink() or not target.is_file() or sha256_file(target) != digest:
                 raise InterfaceError("LOCAL_BATCH_SCRIPT_COLLISION", "Generated BeiLong batch script appeared with different content; refusing to overwrite", EXIT_BLOCKED)
         else:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(content)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+                stream.write(script)
                 stream.flush()
                 os.fsync(stream.fileno())
     remote_path = "scripts/job.slurm"
