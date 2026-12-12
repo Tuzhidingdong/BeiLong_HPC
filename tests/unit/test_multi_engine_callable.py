@@ -239,9 +239,9 @@ class MultiEngineCallableTests(unittest.TestCase):
             root = Path(temp)
             deck = root / "in.lammps"
             include = root / "potentials.in"
-            deck.write_text("include potentials.in\\n", encoding="utf-8")
+            deck.write_text("include potentials.in\n", encoding="utf-8")
             include.write_text(
-                "pair_style eam\\npair_coeff * * Cu.eam Cu\\n",
+                "pair_style eam\npair_coeff * * Cu.eam Cu\n",
                 encoding="utf-8",
             )
             manifest = [{
