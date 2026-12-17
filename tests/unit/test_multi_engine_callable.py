@@ -497,7 +497,7 @@ class MultiEngineCallableTests(unittest.TestCase):
         self.assertIn('ORCA_EXE="$(which orca)"', script)
         self.assertIn('case "$ORCA_EXE" in /*)', script)
         self.assertIn('"$ORCA_EXE" "$(basename -- sample.inp)"', script)
-        self.assertIn('JOB_TAG="${SLURM_JOB_ID:-$}"', script)
+        self.assertIn('JOB_TAG="${SLURM_JOB_ID:-' + "$" * 2 + '}"', script)
         self.assertIn('SCRATCH_DIR="${SLURM_TMPDIR}/orca-run-${JOB_TAG}"', script)
         self.assertIn('SCRATCH_DIR="${WORKDIR}/.orca_run_${JOB_TAG}"', script)
         self.assertIn('export TMPDIR="$SCRATCH_DIR"', script)
