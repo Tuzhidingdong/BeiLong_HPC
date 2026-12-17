@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -464,16 +467,192 @@ class MultiEngineCallableTests(unittest.TestCase):
         )
 
     def test_orca_slurm_template_resolves_absolute_executable_without_mpi_wrapper(self):
+        template_path = (
+            ROOT / ".agents" / "skills" / "bscc-a-hpc-workflow"
+            / "templates" / "slurm" / "bscc-a-orca.slurm"
+        )
+        template_bytes = template_path.read_bytes()
+        self.assertNotIn(b"\r", template_bytes)
+        template = template_bytes.decode("utf-8")
+        required_placeholders = (
+            "@@SBATCH_DIRECTIVES@@",
+            "@@OUTPUT_SETUP@@",
+            "@@DECK_SETUP@@",
+            "@@PREREQUISITE_MODULE_LOADS@@",
+            "@@MODULE_NAME@@",
+            "@@THREAD_EXPORTS@@",
+            "@@INPUT_NAME@@",
+            "@@STDOUT_PATH@@",
+        )
+        for placeholder in required_placeholders:
+            with self.subTest(placeholder=placeholder):
+                self.assertIn(placeholder, template)
+
         package = self._render_package(
             "orca", "orca.sp", "sample.inp", self._slurm_resources("orca")
         )
         script = api.render_batch_script(package)
+        self.assertNotIn("\r", script)
+        self.assertNotRegex(script, r"@@[A-Z0-9_]+@@")
         self.assertIn('ORCA_EXE="$(which orca)"', script)
         self.assertIn('case "$ORCA_EXE" in /*)', script)
-        self.assertIn('"$ORCA_EXE" sample.inp', script)
+        self.assertIn('"$ORCA_EXE" "$(basename -- sample.inp)"', script)
+        self.assertIn('JOB_TAG="${SLURM_JOB_ID:-$}"', script)
+        self.assertIn('SCRATCH_DIR="${SLURM_TMPDIR}/orca-run-${JOB_TAG}"', script)
+        self.assertIn('SCRATCH_DIR="${WORKDIR}/.orca_run_${JOB_TAG}"', script)
+        self.assertIn('export TMPDIR="$SCRATCH_DIR"', script)
+        self.assertIn('export ORCA_TMPDIR="$SCRATCH_DIR"', script)
+        self.assertIn("ORCA_RC=$?", script)
+        self.assertIn("ORCA TERMINATED NORMALLY", script)
+        self.assertIn("exit 12", script)
+        self.assertIn("umask 077", script)
+        for sidecar_suffix in (".xyz", ".gbw", ".hess", ".cmp", ".bas", ".pot", ".pc"):
+            self.assertIn(f"*{sidecar_suffix}", script)
+        self.assertIn("*.tmp|*SHARKINP*", script)
         self.assertIsNone(re.search(r"(?m)^\s*(?:mpirun|srun)\b", script))
         self.assertIn("module load orca-module-from-local-test-config", script)
         self.assertIn("#SBATCH --job-name=wcl", script)
+
+    def _run_orca_template_offline(self, root: Path, fake_orca_body: str, *, node_count: int = 1):
+        if os.name != "posix":
+            self.skipTest("ORCA template behavior test requires a POSIX environment")
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash is not available on this POSIX runner")
+
+        workdir = root / "work"
+        input_dir = workdir / "files"
+        input_dir.mkdir(parents=True)
+        (input_dir / "sample.inp").write_text("! synthetic ORCA input\n", encoding="utf-8")
+        (input_dir / "restart.gbw").write_text("synthetic restart\n", encoding="utf-8")
+        for suffix in (".xyz", ".hess", ".cmp", ".bas", ".pot", ".pc"):
+            (input_dir / f"sidecar{suffix}").write_text("synthetic sidecar\n", encoding="utf-8")
+        (input_dir / "ignored.tmp").write_text("must not be staged by ORCA template\n", encoding="utf-8")
+        (input_dir / "ignored.SHARKINP.tmp").write_text("must not be staged\n", encoding="utf-8")
+        nested = input_dir / "nested"
+        nested.mkdir()
+        (nested / "hidden.xyz").write_text("must remain nested\n", encoding="utf-8")
+
+        fake_bin = root / "fake-bin"
+        fake_bin.mkdir()
+        fake_orca = fake_bin / "orca"
+        fake_orca.write_text(
+            "#!/bin/sh\n"
+            'printf "%s\\n%s\\n" "$TMPDIR" "$ORCA_TMPDIR" > "$ORCA_TMP_CAPTURE"\n'
+            + fake_orca_body.lstrip(),
+            encoding="utf-8",
+        )
+        fake_orca.chmod(0o755)
+
+        package = self._render_package(
+            "orca", "orca.sp", "sample.inp", self._slurm_resources("orca")
+        )
+        script = api.render_batch_script(package)
+        # Replace only the site Modules initializer; the module command itself is stubbed.
+        script = script.replace(
+            "source /public1/soft/modules/module.sh",
+            "module() { :; }",
+        )
+        self.assertNotIn("source /public1/soft/modules/module.sh", script)
+
+        slurm_tmpdir = root / "slurm-tmp"
+        slurm_tmpdir.mkdir()
+        env_capture = root / "orca-env.txt"
+        env = os.environ.copy()
+        env["PATH"] = str(fake_bin) + os.pathsep + env.get("PATH", "")
+        env["ORCA_TMP_CAPTURE"] = str(env_capture)
+        env["SLURM_JOB_ID"] = "987654"
+        env["SLURM_JOB_NUM_NODES"] = str(node_count)
+        env["SLURM_NNODES"] = str(node_count)
+        env["SLURM_TMPDIR"] = str(slurm_tmpdir)
+
+        completed = subprocess.run(
+            [bash, "-c", script],
+            cwd=workdir,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        return completed, workdir, input_dir, slurm_tmpdir, env_capture
+
+    def test_orca_nonzero_exit_code_is_propagated_unchanged(self):
+        with tempfile.TemporaryDirectory() as temp:
+            completed, workdir, input_dir, slurm_tmpdir, env_capture = self._run_orca_template_offline(
+                Path(temp),
+                "printf 'ORCA TERMINATED NORMALLY\\n'\n"
+                "printf 'preserve on failure\\n' > failed-output.gbw\n"
+                "exit 37\n",
+            )
+            self.assertEqual(completed.returncode, 37, completed.stderr)
+            self.assertTrue((input_dir / "failed-output.gbw").is_file())
+            self.assertIn("ORCA TERMINATED NORMALLY", (workdir / "logs" / "orca.out").read_text(encoding="utf-8"))
+            expected_scratch = slurm_tmpdir / "orca-run-987654"
+            self.assertEqual(
+                env_capture.read_text(encoding="utf-8").splitlines(),
+                [str(expected_scratch), str(expected_scratch)],
+            )
+            self.assertFalse(expected_scratch.exists())
+
+    def test_orca_zero_exit_without_normal_termination_marker_returns_12(self):
+        with tempfile.TemporaryDirectory() as temp:
+            completed, workdir, _, slurm_tmpdir, env_capture = self._run_orca_template_offline(
+                Path(temp),
+                "printf 'calculation ended without the normal marker\\n'\n"
+                "exit 0\n",
+            )
+            self.assertEqual(completed.returncode, 12, completed.stderr)
+            self.assertIn("ORCA TERMINATED NORMALLY", completed.stderr)
+            expected_scratch = slurm_tmpdir / "orca-run-987654"
+            self.assertEqual(
+                env_capture.read_text(encoding="utf-8").splitlines(),
+                [str(expected_scratch), str(expected_scratch)],
+            )
+            self.assertFalse(expected_scratch.exists())
+
+    def test_orca_scratch_stages_only_sidecars_and_filters_temporary_artifacts(self):
+        fake_body = (
+            "for item in restart.gbw sidecar.xyz sidecar.hess sidecar.cmp sidecar.bas sidecar.pot sidecar.pc; do\n"
+            "  [ -f \"$item\" ] || { echo \"missing staged sidecar: $item\" >&2; exit 91; }\n"
+            "done\n"
+            "[ ! -e ignored.tmp ] || exit 92\n"
+            "[ ! -e ignored.SHARKINP.tmp ] || exit 93\n"
+            "[ ! -e nested ] || exit 94\n"
+            "printf 'ORCA TERMINATED NORMALLY\\n'\n"
+            "printf 'keep this result\\n' > returned.gbw\n"
+            "printf 'do not return\\n' > generated.tmp\n"
+            "printf 'do not return\\n' > generated.SHARKINP.tmp\n"
+            "printf 'do not return\\n' > generated.SHARKINP\n"
+            "exit 0\n"
+        )
+        for node_count in (1, 2):
+            with self.subTest(node_count=node_count), tempfile.TemporaryDirectory() as temp:
+                completed, workdir, input_dir, slurm_tmpdir, env_capture = self._run_orca_template_offline(
+                    Path(temp), fake_body, node_count=node_count
+                )
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertTrue((input_dir / "returned.gbw").is_file())
+                for forbidden in (
+                    "generated.tmp",
+                    "generated.SHARKINP.tmp",
+                    "generated.SHARKINP",
+                ):
+                    self.assertFalse((input_dir / forbidden).exists())
+                    self.assertFalse((workdir / forbidden).exists())
+
+                if node_count == 1:
+                    expected_scratch = slurm_tmpdir / "orca-run-987654"
+                else:
+                    expected_scratch = workdir / ".orca_run_987654"
+                self.assertEqual(
+                    env_capture.read_text(encoding="utf-8").splitlines(),
+                    [str(expected_scratch), str(expected_scratch)],
+                )
+                self.assertFalse(expected_scratch.exists())
+                self.assertIn(
+                    "ORCA TERMINATED NORMALLY",
+                    (workdir / "logs" / "orca.out").read_text(encoding="utf-8"),
+                )
 
     def test_lammps_slurm_template_renders_both_configured_mpi_launchers(self):
         for launcher, command in (
