@@ -509,6 +509,11 @@ class MultiEngineCallableTests(unittest.TestCase):
         for sidecar_suffix in (".xyz", ".gbw", ".hess", ".cmp", ".bas", ".pot", ".pc"):
             self.assertIn(f"*{sidecar_suffix}", script)
         self.assertIn("*.tmp|*SHARKINP*", script)
+        self.assertIn("STAGED_INPUTS=()", script)
+        self.assertIn("cmp -s --", script)
+        self.assertIn('mktemp -- "$INPUT_DIR/.orca-return.XXXXXX"', script)
+        self.assertIn('mv -fT -- "$temp_file" "$destination"', script)
+        self.assertIn('cd -- "$WORKDIR" >/dev/null 2>&1 || true', script)
         self.assertIsNone(re.search(r"(?m)^\s*(?:mpirun|srun)\b", script))
         self.assertIn("module load orca-module-from-local-test-config", script)
         self.assertIn("#SBATCH --job-name=wcl", script)
@@ -653,6 +658,38 @@ class MultiEngineCallableTests(unittest.TestCase):
                     "ORCA TERMINATED NORMALLY",
                     (workdir / "logs" / "orca.out").read_text(encoding="utf-8"),
                 )
+
+    def test_orca_cleanup_returns_modified_staged_restart_without_touching_unchanged_input_or_tmp(self):
+        fake_body = (
+            "printf 'MOREAD resumed restart data\\n' > restart.gbw\n"
+            "printf 'modified temporary data\\n' > ignored.tmp\n"
+            "printf 'new temporary data\\n' > generated.tmp\n"
+            "printf 'ORCA TERMINATED NORMALLY\\n'\n"
+            "exit 0\n"
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            completed, _, input_dir, slurm_tmpdir, _ = self._run_orca_template_offline(
+                Path(temp), fake_body
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(
+                (input_dir / "restart.gbw").read_text(encoding="utf-8"),
+                "MOREAD resumed restart data\n",
+            )
+            self.assertEqual(
+                (input_dir / "sample.inp").read_text(encoding="utf-8"),
+                "! synthetic ORCA input\n",
+            )
+            self.assertEqual(
+                (input_dir / "ignored.tmp").read_text(encoding="utf-8"),
+                "must not be staged by ORCA template\n",
+            )
+            self.assertEqual(
+                (input_dir / "ignored.SHARKINP.tmp").read_text(encoding="utf-8"),
+                "must not be staged\n",
+            )
+            self.assertFalse((input_dir / "generated.tmp").exists())
+            self.assertFalse((slurm_tmpdir / "orca-run-987654").exists())
 
     def test_lammps_slurm_template_renders_both_configured_mpi_launchers(self):
         for launcher, command in (
