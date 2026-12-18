@@ -6,7 +6,7 @@ This test validates only the access → remote working-directory module initiali
 
 Do not submit until all of the following are known from live read-only inspection:
 
-1. The dedicated Windows SSH config is used: config_bscc_a with alias bscc-a. The command shown below returns sc50837.
+1. The dedicated Windows SSH config is used: config_bscc_a with alias bscc-a. The command shown below must match the effective `User` resolved from the dedicated SSH alias.
 2. The gateway host key is verified and StrictHostKeyChecking remains enabled.
 3. The intended remote test directory is on an approved storage filesystem and its module initialization file is readable.
 4. The real Slurm account/association and a partition available to that account have been identified.

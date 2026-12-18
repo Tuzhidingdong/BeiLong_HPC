@@ -5,7 +5,6 @@
 #SBATCH --mem=4G
 #SBATCH -t 00:10:00
 #SBATCH -J bsm-orca
-#SBATCH --chdir=/public1/home/sc50837/wcl/.hpc/software-batch-v2/orca-5.0.1
 #SBATCH -o slurm-%j.out
 #SBATCH -e slurm-%j.err
 
@@ -21,7 +20,7 @@ module load orca/5.0.1
 
 set -eo pipefail
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "SMOKE_RESULT=FAIL EXIT_CODE=$rc"; fi' EXIT
-EXPECTED_DIR=/public1/home/sc50837/wcl/.hpc/software-batch-v2/orca-5.0.1
+EXPECTED_DIR="$HOME/wcl/.hpc/software-batch-v2/orca-5.0.1"
 [ "$(pwd -P)" = "$EXPECTED_DIR" ] || exit 20
 mkdir -p tmp
 export TMPDIR="$PWD/tmp"

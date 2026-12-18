@@ -54,11 +54,14 @@ REQUIRED_OUTPUTS_BY_OPERATION = {
 }
 INTERFACE_VERSION = "1.0.0"
 WORKFLOW_REVISION = "bscc-a-hpc-workflow@callable-1.0.0"
-REMOTE_ROOT = "/public1/home/sc50837/wcl"
+DEFAULT_ALIAS = "bscc-a"
+# Offline render/tests use a synthetic identity. Every real operation resolves
+# the effective SSH User from the dedicated local alias before building paths.
+REMOTE_USER = "hpc-user"
+REMOTE_ROOT = f"/public1/home/{REMOTE_USER}/wcl"
 REMOTE_JOBS = f"{REMOTE_ROOT}/hpc/jobs"
 REMOTE_LOGS = f"{REMOTE_ROOT}/hpc/logs"
-EXPECTED_REMOTE_USER = "sc50837"
-DEFAULT_ALIAS = "bscc-a"
+SSH_REMOTE_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 DEFAULT_SSH_TIMEOUT = 35
 JOB_ID_RE = re.compile(r"^[0-9]+(?:_[0-9]+)?$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -253,7 +256,7 @@ def redact_message(value: str) -> str:
     text = str(value)
     text = re.sub(r"(?i)/public[134]/home/[^\s:'\"]+", "[backend-private-path]", text)
     text = re.sub(r"(?i)\b[A-Z]:[\\/][^\s:'\"]+", "[local-private-path]", text)
-    text = text.replace("sc50837", "[backend-user]")
+    text = text.replace(REMOTE_USER, "[backend-user]")
     text = re.sub(r"(?i)(?:config_bscc_a|known_hosts_paracloud_hk)", "[ssh-config]", text)
     return text[:1200]
 
@@ -292,6 +295,55 @@ def expand_windows_vars(raw: str) -> str:
     return value
 
 
+def resolve_ssh_user(config: str, ssh_exe: str) -> str:
+    """Resolve the dedicated alias's effective User without exposing it in source."""
+    if not Path(config).is_file():
+        raise InterfaceError(
+            "SSH_CONFIG_MISSING",
+            "The dedicated BeiLong SSH configuration is unavailable; configure the local bscc-a alias first",
+            EXIT_BLOCKED,
+        )
+    try:
+        result = subprocess.run(
+            [ssh_exe, "-G", "-F", config, DEFAULT_ALIAS],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise InterfaceError("SSH_CONFIG_RESOLUTION_TIMEOUT", "Timed out resolving the local SSH alias identity", EXIT_REMOTE) from exc
+    except OSError as exc:
+        raise InterfaceError("SSH_CONFIG_RESOLUTION_FAILED", "Unable to start OpenSSH to resolve the local alias identity", EXIT_REMOTE) from exc
+    if result.returncode != 0:
+        raise InterfaceError("SSH_CONFIG_RESOLUTION_FAILED", "OpenSSH could not resolve the dedicated bscc-a alias", EXIT_BLOCKED)
+    users = []
+    for line in result.stdout.splitlines():
+        fields = line.split(None, 1)
+        if len(fields) == 2 and fields[0].lower() == "user":
+            users.append(fields[1].strip())
+    if len(users) != 1 or not SSH_REMOTE_USER_RE.fullmatch(users[0]):
+        raise InterfaceError(
+            "SSH_REMOTE_USER_INVALID",
+            "The effective bscc-a SSH User is missing or is not a safe account identifier",
+            EXIT_BLOCKED,
+        )
+    return users[0]
+
+
+def configure_remote_identity(remote_user: str) -> None:
+    """Bind private remote paths to the identity resolved from the local SSH alias."""
+    if not SSH_REMOTE_USER_RE.fullmatch(remote_user):
+        raise InterfaceError("SSH_REMOTE_USER_INVALID", "The effective SSH User is not a safe account identifier", EXIT_BLOCKED)
+    global REMOTE_USER, REMOTE_ROOT, REMOTE_JOBS, REMOTE_LOGS
+    REMOTE_USER = remote_user
+    REMOTE_ROOT = f"/public1/home/{remote_user}/wcl"
+    REMOTE_JOBS = f"{REMOTE_ROOT}/hpc/jobs"
+    REMOTE_LOGS = f"{REMOTE_ROOT}/hpc/logs"
+
+
 def ssh_defaults(request: dict[str, Any]) -> tuple[str, str, str]:
     connection = request.get("connection") or {}
     if not isinstance(connection, dict) or connection.get("alias", DEFAULT_ALIAS) != DEFAULT_ALIAS:
@@ -302,6 +354,8 @@ def ssh_defaults(request: dict[str, Any]) -> tuple[str, str, str]:
     config = home / ".ssh" / "config_bscc_a"
     ssh_exe = Path(os.environ.get("WINDIR", "C:/Windows")) / "System32" / "OpenSSH" / "ssh.exe"
     scp_exe = ssh_exe.with_name("scp.exe")
+    remote_user = resolve_ssh_user(str(config), str(ssh_exe))
+    configure_remote_identity(remote_user)
     return str(config), str(ssh_exe), str(scp_exe)
 
 
@@ -1760,7 +1814,7 @@ def remote_preflight(package: dict[str, Any], config: str, ssh_exe: str, *, time
     partition = shlex.quote(package["resource_profile"]["partition"])
     cmd = (
         "set -eu; "
-        f"test \"$(id -un)\" = {shlex.quote(EXPECTED_REMOTE_USER)}; "
+        f"test \"$(id -un)\" = {shlex.quote(REMOTE_USER)}; "
         f"root=$(realpath -e {shlex.quote(REMOTE_ROOT)}); "
         f"test \"$root\" = {shlex.quote(REMOTE_ROOT)}; "
         f"sinfo -h -p {partition} -o '%P|%a|%l|%D|%C'"
@@ -1786,7 +1840,7 @@ def remote_preflight(package: dict[str, Any], config: str, ssh_exe: str, *, time
         raise InterfaceError("PARTITION_TIME_LIMIT_REQUIRED", "The selected partition has finite MaxTime; specify an explicit finite time not exceeding the partition limit", EXIT_BLOCKED, {"partition_time_limit": limit})
     if limit_seconds is not None and requested_seconds is not None and requested_seconds > limit_seconds:
         raise InterfaceError("PARTITION_TIME_LIMIT_EXCEEDED", "Requested wall time exceeds the selected partition's live time limit", EXIT_BLOCKED, {"partition_time_limit": limit, "requested_time": requested_time})
-    return {"remote_user": EXPECTED_REMOTE_USER, "remote_root": REMOTE_ROOT, "partition": matching[0], "ssh_alias": DEFAULT_ALIAS}
+    return {"remote_user": REMOTE_USER, "remote_root": REMOTE_ROOT, "partition": matching[0], "ssh_alias": DEFAULT_ALIAS}
 
 
 def make_job_dir(key_hash: str) -> str:
@@ -2180,7 +2234,7 @@ def do_preflight_environment(request: dict[str, Any]) -> dict[str, Any]:
     config, ssh_exe, _ = ssh_defaults(request)
     command = (
         "set -eu; "
-        f"test \"$(id -un)\" = {shlex.quote(EXPECTED_REMOTE_USER)}; "
+        f"test \"$(id -un)\" = {shlex.quote(REMOTE_USER)}; "
         f"root=$(realpath -e {shlex.quote(REMOTE_ROOT)}); "
         f"test \"$root\" = {shlex.quote(REMOTE_ROOT)}; "
         "printf 'BEILONG_IDENTITY_OK\\n'"
@@ -2295,7 +2349,7 @@ def do_validate_input(request: dict[str, Any], package: dict[str, Any]) -> dict[
     try:
         identity_command = (
             "set -eu; "
-            f"test \"$(id -un)\" = {shlex.quote(EXPECTED_REMOTE_USER)}; "
+            f"test \"$(id -un)\" = {shlex.quote(REMOTE_USER)}; "
             f"root=$(realpath -e {shlex.quote(REMOTE_ROOT)}); "
             f"test \"$root\" = {shlex.quote(REMOTE_ROOT)}; "
             "printf 'BEILONG_IDENTITY_OK\\n'"
@@ -2715,7 +2769,6 @@ def verify_authorization(request: dict[str, Any], package: dict[str, Any]) -> No
 def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any]:
     invocation = validate_invocation(request)
     key_hash = invocation_hash(invocation["idempotency_ref"])
-    config, ssh_exe, _ = ssh_defaults(request)
     root = Path(package["project_root"])
     folder = ledger_dir(root)
     folder.mkdir(parents=True, exist_ok=True)
@@ -2737,6 +2790,7 @@ def do_submit(request: dict[str, Any], package: dict[str, Any]) -> dict[str, Any
         # Verify the existing Skill's digest-bound authorization receipt before
         # any SSH query, local script mutation, or other submit-side operation.
         verify_authorization(request, package)
+        config, ssh_exe, _ = ssh_defaults(request)
         install_batch_script(package, key_hash)
         # Verify every staged file again immediately before submission.
         # A changed remote package cannot inherit an earlier approval.
@@ -2949,7 +3003,7 @@ def reconcile_remote(intent: dict[str, Any], config: str, ssh_exe: str) -> list[
     # squeue catches live jobs; sacct catches completed jobs. Match exact opaque
     # comment only. WorkDir is deliberately not used as a loose fallback.
     q = remote_command(config, ssh_exe,
-                       "squeue -h -u sc50837 -o '%i|%k'", timeout=35)
+                       f"squeue -h -u {shlex.quote(REMOTE_USER)} -o '%i|%k'", timeout=35)
     qtext = require_remote_success(q, "Read-only Slurm queue reconciliation")
     hits = []
     for line in qtext.splitlines():
@@ -2958,7 +3012,7 @@ def reconcile_remote(intent: dict[str, Any], config: str, ssh_exe: str) -> list[
             hits.append(fields[0])
     since = submitted[:10]
     s = remote_command(config, ssh_exe,
-                       f"sacct -X -n -P -u sc50837 -S {shlex.quote(since)} --format=JobIDRaw,Comment", timeout=45)
+                       f"sacct -X -n -P -u {shlex.quote(REMOTE_USER)} -S {shlex.quote(since)} --format=JobIDRaw,Comment", timeout=45)
     stext = require_remote_success(s, "Read-only Slurm accounting reconciliation")
     for line in stext.splitlines():
         fields = line.rstrip("|").split("|")

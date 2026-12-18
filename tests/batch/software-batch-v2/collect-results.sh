@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Read-only collector for independent software child jobs.
 set -eo pipefail
-WCL=/public1/home/sc50837/wcl
+WCL="$HOME/wcl"
 BASE="$WCL/.hpc/software-batch-v2"
 TABLE="$BASE/submission.tsv"
 [ -f "$TABLE" ] || { echo "submission.tsv not found"; exit 10; }

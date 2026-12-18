@@ -3,7 +3,7 @@
 # Mirrors the user's proven sibling-directory -> sbatch sub.sh pattern.
 
 set -eo pipefail
-WCL=/public1/home/sc50837/wcl
+WCL="$HOME/wcl"
 BASE="$WCL/.hpc/software-batch-v2"
 
 [ -d "$WCL" ] || { echo "ERROR: wcl workspace is missing"; exit 10; }

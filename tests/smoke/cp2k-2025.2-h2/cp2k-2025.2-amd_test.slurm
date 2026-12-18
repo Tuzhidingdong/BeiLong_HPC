@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=cp2k-h2-smoke
 #SBATCH --partition=amd_test
-#SBATCH --account=newbscc-a
 #SBATCH --qos=normal
 #SBATCH --nodes=1
 #SBATCH --ntasks=1

@@ -5,7 +5,6 @@
 #SBATCH --mem=2G
 #SBATCH -t 00:08:00
 #SBATCH -J bsm-gmx
-#SBATCH --chdir=/public1/home/sc50837/wcl/.hpc/software-batch-v2/gromacs
 #SBATCH -o slurm-%j.out
 #SBATCH -e slurm-%j.err
 
@@ -42,7 +41,7 @@ fi
 
 set -eo pipefail
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "SMOKE_RESULT=FAIL EXIT_CODE=$rc"; fi' EXIT
-EXPECTED_DIR=/public1/home/sc50837/wcl/.hpc/software-batch-v2/gromacs
+EXPECTED_DIR="$HOME/wcl/.hpc/software-batch-v2/gromacs"
 [ "$(pwd -P)" = "$EXPECTED_DIR" ] || exit 20
 mkdir -p tmp
 export TMPDIR="$PWD/tmp"

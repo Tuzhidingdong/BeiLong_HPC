@@ -81,10 +81,10 @@ The project owner's successful connection uses the dedicated Windows OpenSSH con
 
 - Alias: `bscc-a`
 - Config: `%USERPROFILE%\.ssh\config_bscc_a`
-- Last verified active gateway: `ssh.cn-zhongwei-1.paracloud.com:22`
-- Gateway rotation list: `F:\cp2k practical\Beilong_HPC\route.txt` (read on the Windows workstation whenever the current gateway fails)
-- Login: `sc50837@BSCC-A`
-- Linux account: `sc50837`
+- Last verified active gateway: `<configured-gateway>:22`
+- Gateway rotation list: `<workspace>\route.txt` (read on the Windows workstation whenever the current gateway fails)
+- Login: `<resolved-ssh-user>@BSCC-A`
+- Linux account: `<resolved-ssh-user>`
 
 Always pass the dedicated config explicitly:
 
@@ -94,16 +94,16 @@ $SshConfig = Join-Path $env:USERPROFILE ".ssh\config_bscc_a"
 & $SshExe -F $SshConfig bscc-a "whoami; hostname -f; pwd -P"
 ~~~
 
-The gateway assigns login nodes dynamically. Never hard-code ln23/ln24/ln25/ln27 or an internal login-node address. If the configured gateway fails, do not stop at “cannot connect”: read the local route list at `F:\cp2k practical\Beilong_HPC\route.txt`, fast-screen only its listed host/port pairs with a 3-second TCP timeout, then try OPEN entries with the existing key and verify the trusted host-key fingerprint. Keep SSPNET and the current network state unchanged. The dedicated config keeps this connection isolated from other SSH services such as UCAS.
+The gateway assigns login nodes dynamically. Never hard-code ln23/ln24/ln25/ln27 or an internal login-node address. If the configured gateway fails, do not stop at “cannot connect”: read the local route list at `<workspace>\route.txt`, fast-screen only its listed host/port pairs with a 3-second TCP timeout, then try OPEN entries with the existing key and verify the trusted host-key fingerprint. Keep SSPNET and the current network state unchanged. The dedicated config keeps this connection isolated from other SSH services such as UCAS.
 
 ## Mandatory remote workspace boundary and privacy defaults
 
-All BSCC-A files managed by this project must remain under `/public1/home/sc50837/wcl`. This includes staged inputs, scratch, logs, results, temporary files, and metadata. Do not place project files directly under `/public1/home/sc50837` or outside `wcl`.
+All BSCC-A files managed by this project must remain under `/public1/home/<resolved-ssh-user>/wcl`. This includes staged inputs, scratch, logs, results, temporary files, and metadata. Do not place project files directly under `/public1/home/<resolved-ssh-user>` or outside `wcl`.
 
 New operational files use visible (non-dot-prefixed) directories:
 
 ~~~text
-/public1/home/sc50837/wcl/
+/public1/home/<resolved-ssh-user>/wcl/
 └── hpc/
     ├── jobs/
     │   └── <opaque-run-id>/
@@ -121,7 +121,7 @@ Every new Slurm batch script must use exactly `#SBATCH --job-name=wcl`. Do not i
 
 ## Live environment and smoke-test evidence (2026-11-12)
 
-- Slurm 23.11.8; verified account association `newbscc-a` / QoS `normal`.
+- Slurm 23.11.8; verified account association `<account-from-live-association>` / QoS `normal`.
 - Inspected `amd_test`, `amd_256`, `MS1`, and `MS2`; their reported ACLs allowed all accounts/QoS and each reported `Default=NO`. These are timestamped observations, not a permanent service guarantee.
 - Modules initialization for the verified `/public1` workspace: `/public1/soft/modules/module.sh`.
 - CP2K 2025.1 and 2025.2 each completed a minimal H2 PBE calculation in a one-node, 64-task Slurm allocation (Jobs 12476272 and 12476273).
@@ -136,7 +136,7 @@ The v1 Job 12475257 failures were caused by the smoke-test harness (`set -u` vs.
 ## Workflow and safety defaults
 
 - Resolve the active local project root; do not hard-code a previous project's path.
-- Keep every created/uploaded/executed/retained BSCC-A project artifact under `/public1/home/sc50837/wcl`.
+- Keep every created/uploaded/executed/retained BSCC-A project artifact under `/public1/home/<resolved-ssh-user>/wcl`.
 - Use SSH/SCP only through the dedicated `config_bscc_a`; upload only inventoried inputs and verify SHA-256 on both sides.
 - Run calculations through Slurm, never directly on login nodes.
 - A scientific application PASS requires scheduler COMPLETED/0:0, its normal-termination marker, and expected output artifacts.

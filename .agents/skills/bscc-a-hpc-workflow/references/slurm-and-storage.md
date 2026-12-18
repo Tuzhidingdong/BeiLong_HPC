@@ -5,8 +5,8 @@
 The project owner observed the following through live Slurm commands:
 
 - Slurm version: `23.11.8`.
-- User: `sc50837`.
-- Account association: `sc50837|newbscc-a||normal` (account `newbscc-a`, QoS `normal`, no partition binding shown in that association row).
+- User: resolved from the local `bscc-a` SSH alias at runtime; not stored in this public document.
+- Account/QoS association: query live with the scheduler before submission; do not store account identifiers in public documentation.
 - The partition ACL inspection reported `AllowAccounts=ALL` and `AllowQos=ALL` for each partition below.
 - All four inspected partitions reported `Default=NO`; therefore specify the partition explicitly rather than relying on a default.
 - Every inspected partition reported `MaxCPUsPerNode=UNLIMITED` and `MaxMemPerNode=240455`. Preserve the raw value; the site's unit/interpretation has not been independently confirmed.
@@ -28,7 +28,7 @@ A later allocation-policy inspection found `SelectType=select/linear` and `OverS
 
 ## Mandatory remote workspace boundary
 
-The user's only permitted BSCC-A project workspace is `/public1/home/sc50837/wcl`. All uploaded files, generated inputs, Slurm scripts, stdout/stderr, calculation scratch, result files, caches, and records must remain beneath this root. Use the visible `wcl/hpc/` tree for all new Skill-managed remote files. The standard directories are `jobs/`, `logs/`, `records/`, `inputs/`, `outputs/`, `cache/`, and `tmp/`. Do not create new dot-prefixed directories under `wcl`. Never create files in `/public1/home/sc50837` beside `wcl`, and reject any destination whose resolved physical path escapes `wcl`.
+The user's only permitted BSCC-A project workspace is `/public1/home/<resolved-ssh-user>/wcl`. All uploaded files, generated inputs, Slurm scripts, stdout/stderr, calculation scratch, result files, caches, and records must remain beneath this root. Use the visible `wcl/hpc/` tree for all new Skill-managed remote files. The standard directories are `jobs/`, `logs/`, `records/`, `inputs/`, `outputs/`, `cache/`, and `tmp/`. Do not create new dot-prefixed directories under `wcl`. Never create files in `/public1/home/<resolved-ssh-user>` beside `wcl`, and reject any destination whose resolved physical path escapes `wcl`.
 
 The historical `wcl/.hpc/` tree is not a temporary directory; the leading dot only makes it hidden in ordinary `ls` output. Preserve existing `.hpc` contents and references. Do not rename, move, delete, or bulk-copy it while any job may depend on it. A migration to `wcl/hpc/` must be separately approved, inventory active jobs and references first, copy rather than move, verify SHA-256, update only future references, and retain the original until the user explicitly approves retirement.
 
@@ -38,13 +38,13 @@ Before creating new project files, set `umask 077`. New private directories shou
 
 ### Ordinary repeat submission
 
-Do not repeat full cluster discovery for every input. Reuse the verified account association (`newbscc-a` / QoS `normal`), storage root, Modules initialization path, and exact software profile unless a relevant change or failure occurs.
+Do not repeat full cluster discovery for every input. Reuse the verified local account association and QoS, storage root, Modules initialization path, and exact software profile unless a relevant change or failure occurs.
 
 Run only the small, task-specific checks:
 
 ~~~bash
 # Run from the intended remote project/job directory.
-REMOTE_ROOT=/public1/home/sc50837/wcl
+REMOTE_ROOT=/public1/home/<resolved-ssh-user>/wcl
 REMOTE_DIR="$(pwd -P)"
 case "$REMOTE_DIR/" in
   "$REMOTE_ROOT/"*) ;;
@@ -74,7 +74,7 @@ A partition can exist without being available at the time of submission. A repor
 
 ## Storage and Modules coupling
 
-The user's observed home directory is `/public1/home/sc50837`; the observed module initialization file for /public1 is:
+The remote home directory is resolved from the effective SSH identity at runtime.; the observed module initialization file for /public1 is:
 
 ~~~bash
 source /public1/soft/modules/module.sh
@@ -109,8 +109,8 @@ Every newly generated Slurm batch script must contain exactly:
 No software name, project name, chemical formula, system size, method, workload class, or purpose may appear in the Slurm job name. This is a fixed global constant, not a model-selected label. Scheduler-visible stdout/stderr paths must also be generic, for example:
 
 ~~~bash
-#SBATCH --output=/public1/home/sc50837/wcl/hpc/logs/wcl-%j.out
-#SBATCH --error=/public1/home/sc50837/wcl/hpc/logs/wcl-%j.err
+#SBATCH --output=/public1/home/<resolved-ssh-user>/wcl/hpc/logs/wcl-%j.out
+#SBATCH --error=/public1/home/<resolved-ssh-user>/wcl/hpc/logs/wcl-%j.err
 ~~~
 
 Store detailed task identity only in private files below `wcl`, keyed by Job ID. Use an opaque run-ID directory below `wcl/hpc/jobs/` as the job working directory because scheduler details may expose that path. Do not include task identity in scheduler-visible filenames, working-directory paths, or command-line job-name overrides. Set `umask 077` in the shell invoking `sbatch` and again in the batch script. Ensure `wcl/hpc/logs/` exists with mode 700 before submission. Before submission, inspect the final script and refuse if any `--job-name` differs from `wcl` or if scheduler-visible directives expose the workload identity.
